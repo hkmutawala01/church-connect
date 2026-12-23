@@ -38,13 +38,73 @@ export class PlatformService {
         .select({ status: tenants.status })
         .from(tenants);
       const planRows = await tx
-        .select({ id: subscriptionPlans.id, code: subscriptionPlans.code, name: subscriptionPlans.name })
+        .select({ id: subscriptionPlans.id, code: subscriptionPlans.code, name: subscriptionPlans.name, monthlyPrice: subscriptionPlans.monthlyPrice, currency: subscriptionPlans.currency })
         .from(subscriptionPlans)
         .orderBy(asc(subscriptionPlans.sortOrder));
 
       const usage = await tx.execute<{ member_count: number }>(
         sql`SELECT coalesce(sum(member_count), 0)::int AS member_count FROM platform_tenant_usage`,
       );
+
+      // ── Commercial KPIs ─────────────────────────────────────────────────
+      // MRR: sum of plan prices for live (non-cancelled) subscriptions.
+      // NOTE: this is the plan-based run rate — invoice records are not yet
+      // generated (see docs/production/README.md register).
+      const [mrrRow] = (
+        await tx.execute<{ total: string; count: number }>(sql`
+          SELECT coalesce(sum(p.monthly_price), 0)::text AS total, count(*)::int AS count
+            FROM tenant_subscriptions ts
+            JOIN subscription_plans p ON p.id = ts.plan_id
+           WHERE ts.status <> 'cancelled'
+        `)
+      ).rows;
+
+      // Revenue trend (12 months): for each month, the run-rate MRR of
+      // subscriptions that existed by month end (created_at <= month end).
+      const revenueRows = await tx.execute<{ month: string; total: string }>(sql`
+        SELECT to_char(m.month, 'YYYY-MM') AS month,
+               coalesce(sum(p.monthly_price), 0)::text AS total
+          FROM generate_series(
+            date_trunc('month', now()) - interval '11 months',
+            date_trunc('month', now()),
+            interval '1 month'
+          ) AS m(month)
+          LEFT JOIN tenant_subscriptions ts
+            ON ts.created_at <= m.month + interval '1 month' - interval '1 day'
+           AND ts.status <> 'cancelled'
+          LEFT JOIN subscription_plans p ON p.id = ts.plan_id
+         GROUP BY m.month
+         ORDER BY m.month
+      `);
+
+      // Subscription distribution across plans.
+      const distributionRows = await tx.execute<{ plan_name: string; count: number }>(sql`
+        SELECT p.name AS plan_name, count(ts.id)::int AS count
+          FROM subscription_plans p
+          LEFT JOIN tenant_subscriptions ts ON ts.plan_id = p.id AND ts.status <> 'cancelled'
+         GROUP BY p.id, p.name
+         ORDER BY count DESC, p.name
+      `);
+      const subscribedTotal = distributionRows.rows.reduce((sum, r) => sum + Number(r.count), 0);
+
+      // ── Recent tenants with usage aggregates ────────────────────────────
+      const recentTenantRows = await tx
+        .select({
+          id: tenants.id,
+          name: tenants.name,
+          status: tenants.status,
+          createdAt: tenants.createdAt,
+          planName: subscriptionPlans.name,
+        })
+        .from(tenants)
+        .leftJoin(tenantSubscriptions, eq(tenantSubscriptions.tenantId, tenants.id))
+        .leftJoin(subscriptionPlans, eq(subscriptionPlans.id, tenantSubscriptions.planId))
+        .orderBy(desc(tenants.createdAt))
+        .limit(5);
+      const usageRows = await tx.execute<{ tenant_id: string; member_count: number }>(
+        sql`SELECT tenant_id, member_count FROM platform_tenant_usage`,
+      );
+      const usageByTenant = new Map(usageRows.rows.map((r) => [r.tenant_id, r]));
 
       return {
         tenants: {
@@ -55,6 +115,31 @@ export class PlatformService {
         },
         members: { total: usage.rows[0]?.member_count ?? 0 },
         plans: planRows,
+        mrr: {
+          total: mrrRow?.total ?? '0',
+          currency: planRows[0]?.currency ?? 'KES',
+          activeSubscriptions: Number(mrrRow?.count ?? 0),
+        },
+        revenueTrend: revenueRows.rows.map((r) => ({ month: r.month, total: r.total })),
+        plansDistribution: distributionRows.rows.map((r) => ({
+          planName: r.plan_name,
+          count: Number(r.count),
+          pct: subscribedTotal > 0 ? Math.round((Number(r.count) / subscribedTotal) * 100) : 0,
+        })),
+        recentTenants: recentTenantRows.map((t) => ({
+          id: t.id,
+          name: t.name,
+          status: t.status,
+          createdAt: t.createdAt instanceof Date ? t.createdAt.toISOString() : String(t.createdAt),
+          planName: t.planName,
+          memberCount: usageByTenant.get(t.id)?.member_count ?? 0,
+        })),
+        systemHealth: {
+          status: 'operational' as const,
+          database: true,
+          api: true,
+          apiUptimeSeconds: Math.round(process.uptime()),
+        },
       };
     });
   }

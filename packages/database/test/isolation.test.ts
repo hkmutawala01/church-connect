@@ -58,7 +58,7 @@ describe('database-level tenant isolation (restricted role + RLS)', () => {
     const lwcMembers = await runAsTenant(appDb, lwcTenantId, async (tx) =>
       tx.select({ id: members.id }).from(members),
     );
-    expect(hkmMembers.length).toBe(53); // 44 generated + 9 demo-account members
+    expect(hkmMembers.length).toBe(58); // 44 generated + 5 recent joiners + 9 demo-account members
     expect(lwcMembers.length).toBe(16);
     const hkmIds = new Set(hkmMembers.map((m) => m.id));
     const overlap = lwcMembers.filter((m) => hkmIds.has(m.id));

@@ -77,6 +77,8 @@ const randomDate = (startYear: number, endYear: number) => {
   const day = randInt(1, 28);
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 };
+/** Record-creation timestamp matching the joined date (for realistic KPIs). */
+const backdated = (dateStr: string) => new Date(`${dateStr}T09:00:00Z`);
 
 const DEMO_PASSWORD = 'Demo!1234';
 
@@ -239,13 +241,23 @@ export async function runSeed(db: Db): Promise<SeedResult> {
     },
   ]);
 
+  // Backdated subscription starts so the platform revenue trend has real
+  // history to chart (HKM on Professional since ~11 months ago, LWC trial
+  // since ~2 months ago).
+  const monthsAgo = (n: number) => {
+    const d = new Date();
+    d.setMonth(d.getMonth() - n);
+    return d;
+  };
   await db.insert(tenantSubscriptions).values([
     {
       tenantId: hkm.id, planId: planIdByCode.get('professional')!, status: 'active',
+      createdAt: monthsAgo(11),
       currentPeriodStart: new Date('2026-01-01'), currentPeriodEnd: new Date('2026-12-31'),
     },
     {
       tenantId: lwc.id, planId: planIdByCode.get('growth')!, status: 'trialing',
+      createdAt: monthsAgo(2),
       currentPeriodStart: new Date('2026-12-01'), currentPeriodEnd: new Date('2027-01-01'),
     },
   ]);
@@ -391,9 +403,18 @@ export async function runSeed(db: Db): Promise<SeedResult> {
       email: spec.email,
       joinedAt: randomDate(2012, 2019),
       status: 'member',
+      createdAt: backdated(randomDate(2012, 2019)),
     });
   }
   const HKM_EXTRA = 38;
+  // A couple of genuinely recent joiners so “new members / new visitors”
+  // KPIs have something honest to show.
+  const recentJoinerCount = 5;
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const daysAgoDate = (days: number) => {
+    const d = new Date(Date.now() - days * 86400000);
+    return d.toISOString().slice(0, 10);
+  };
   for (let i = 0; i < HKM_EXTRA; i++) {
     hkmNumber += 1;
     const gender = rand() < 0.5 ? 'male' : 'female';
@@ -401,6 +422,7 @@ export async function runSeed(db: Db): Promise<SeedResult> {
     const lastName = pick(SURNAMES);
     const roll = rand();
     const status = roll < 0.78 ? 'member' : roll < 0.88 ? 'regular_attender' : roll < 0.96 ? 'visitor' : 'inactive';
+    const joinedAt = randomDate(2013, 2026);
     hkmMemberValues.push({
       tenantId: hkm.id,
       branchId: rand() < 0.72 ? hkmMain.id : hkmRuai.id,
@@ -410,10 +432,35 @@ export async function runSeed(db: Db): Promise<SeedResult> {
       gender,
       phone: randomPhone(),
       email: rand() < 0.6 ? `${firstName.toLowerCase()}.${lastName.toLowerCase()}${randInt(1, 99)}@example.com` : null,
-      joinedAt: randomDate(2013, 2026),
+      joinedAt,
+      createdAt: backdated(joinedAt),
       status,
     });
   }
+  for (let i = 0; i < recentJoinerCount; i++) {
+    hkmNumber += 1;
+    const gender = rand() < 0.5 ? 'male' : 'female';
+    const firstName = gender === 'male' ? pick(MALE_NAMES) : pick(FEMALE_NAMES);
+    const lastName = pick(SURNAMES);
+    // Two joiners sit in the PREVIOUS 30-day window so the "new members"
+    // KPI has a real comparison base for its delta.
+    const joinedAt = daysAgoDate(i < 2 ? randInt(35, 55) : randInt(3, 25));
+    hkmMemberValues.push({
+      tenantId: hkm.id,
+      branchId: rand() < 0.72 ? hkmMain.id : hkmRuai.id,
+      membershipNumber: `HKM-${String(hkmNumber).padStart(4, '0')}`,
+      firstName,
+      lastName,
+      gender,
+      phone: randomPhone(),
+      email: rand() < 0.6 ? `${firstName.toLowerCase()}.${lastName.toLowerCase()}${randInt(1, 99)}@example.com` : null,
+      joinedAt,
+      createdAt: backdated(joinedAt),
+      status: i === 2 ? 'visitor' : i === 3 ? 'visitor' : 'member',
+      notes: i >= 2 ? 'Recent visitor — connected via Sunday service.' : null,
+    });
+  }
+  void todayStr;
 
   const lwcSpecs = demoUserSpecs.filter((s) => s.email.includes('livingword'));
   const lwcMemberValues: (typeof members.$inferInsert)[] = [];
@@ -432,6 +479,7 @@ export async function runSeed(db: Db): Promise<SeedResult> {
       email: spec.email,
       joinedAt: randomDate(2015, 2022),
       status: 'member',
+      createdAt: backdated(randomDate(2015, 2022)),
     });
   }
   for (let i = 0; i < 14; i++) {

@@ -35,9 +35,9 @@ Legend: **Implemented** (works end-to-end) · **Partial** (core path works, gaps
 | --- | --- | --- |
 | Tenant-brandable public website | Implemented | Colors/typography from `tenant_branding` |
 | Login / register / tenant selection | Implemented | `apps/web` |
-| Admin portal shell + dashboard | Implemented | KPIs backed by real queries |
-| Pastor portal shell | Implemented | Simpler leadership surface |
-| Platform console shell | Implemented | Platform-scope guard |
+| Admin portal shell + dashboard | Implemented | Command-centre dashboard: KPIs with period deltas, 8-week attendance trend, giving-by-fund donut (giving:read only), upcoming events, follow-up alert, quick actions |
+| Pastor portal shell | Implemented | Leadership dashboard: greeting, KPIs, church-health score (attendance + engagement + follow-ups), ministry engagement bars, pastoral priorities, service schedule |
+| Platform console shell | Implemented | Commercial overview: tenants, MRR + 12-month revenue trend, plan distribution donut, recent tenants, system health |
 
 ## Later phases
 

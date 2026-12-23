@@ -856,6 +856,7 @@ export function createApiClient(options: ApiClientOptions) {
         request<{
           announcements: { id: string; title: string; body: string; publishedAt: string | null }[];
           events: { id: string; title: string; startsAt: string; location: string | null; category: string }[];
+          nextService: { name: string; when: string } | null;
           unreadNotifications: number;
         }>('/me/summary'),
       notifications: () =>
@@ -953,14 +954,47 @@ export function createApiClient(options: ApiClientOptions) {
             total: number;
             byStatus: Record<string, number>;
             newLast30Days: number;
+            newMembersDeltaPct: number | null;
+            newVisitors30Days: number;
+            newVisitorsDeltaPct: number | null;
             recent: { id: string; name: string; status: string; joinedAt: string | null; branchName: string | null }[];
           };
+          attendance: {
+            weekly: { weekStart: string; attendees: number }[];
+            thisWeek: number;
+            deltaPct: number | null;
+            ratePct: number | null;
+          };
+          events: { id: string; title: string; startsAt: string; location: string | null; category: string }[];
+          followups: {
+            visitorsPending: number;
+            visitorsOverdue: number;
+            openPastoralCases: number;
+            openWelfareCases: number;
+          };
+          ministryEngagement: { name: string; members: number; pct: number }[];
+          churchHealth: { score: number; components: { label: string; ok: boolean }[] };
           branches: { total: number };
           services: {
             total: number;
-            upcoming: { id: string; name: string; dayOfWeek: number; startTime: string; branchName: string | null }[];
+            upcoming: {
+              id: string;
+              name: string;
+              dayOfWeek: number;
+              startTime: string;
+              branchName: string | null;
+              nextDate: string | null;
+            }[];
           };
         }>('/dashboard/summary'),
+      giving: () =>
+        request<{
+          currency: string;
+          totalLast30Days: string;
+          deltaPct: number | null;
+          donationCount30Days: number;
+          byFund: { fundId: string; fundName: string; total: string; pct: number }[];
+        }>('/dashboard/giving'),
     },
 
     platform: {
@@ -968,7 +1002,12 @@ export function createApiClient(options: ApiClientOptions) {
         request<{
           tenants: { total: number; active: number; pending: number; suspended: number };
           members: { total: number };
-          plans: { id: string; code: string; name: string }[];
+          plans: { id: string; code: string; name: string; monthlyPrice: string; currency: string }[];
+          mrr: { total: string; currency: string; activeSubscriptions: number };
+          revenueTrend: { month: string; total: string }[];
+          plansDistribution: { planName: string; count: number; pct: number }[];
+          recentTenants: { id: string; name: string; status: string; createdAt: string; planName: string | null; memberCount: number }[];
+          systemHealth: { status: string; database: boolean; api: boolean; apiUptimeSeconds: number };
         }>('/platform/overview'),
       tenants: (query?: { q?: string; page?: number; pageSize?: number }) =>
         request<

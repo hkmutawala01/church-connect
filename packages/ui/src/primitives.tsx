@@ -116,7 +116,8 @@ export function StatCard({
 }: {
   label: string;
   value: ReactNode;
-  hint?: string;
+  /** Subtle line under the value — text or a delta chip. */
+  hint?: ReactNode;
   icon?: ReactNode;
 }) {
   return (
@@ -125,8 +126,10 @@ export function StatCard({
         <p className="text-sm font-medium text-[var(--cc-text-muted)]">{label}</p>
         {icon ? <span className="text-brand">{icon}</span> : null}
       </div>
-      <p className="mt-2 text-3xl font-semibold text-[var(--cc-text)] tabular-nums">{value}</p>
-      {hint ? <p className="mt-1 text-xs text-[var(--cc-text-subtle)]">{hint}</p> : null}
+      <div className="mt-2 flex items-baseline gap-2">
+        <p className="text-3xl font-semibold text-[var(--cc-text)] tabular-nums">{value}</p>
+        {hint ? <span className="text-xs text-[var(--cc-text-subtle)]">{hint}</span> : null}
+      </div>
     </div>
   );
 }

@@ -350,6 +350,10 @@ export async function seedOperations(db: Db, input: OperationsSeedInput): Promis
         gender: ['Brenda', 'Diana', 'Naomi', 'Sharon'].includes(firstName) ? 'female' : 'male',
         phone: `+2547${randInt(10, 99)}${randInt(1000000, 9999999)}`,
         status: 'visitor',
+        // Registered at their first visit (spread across recent weeks so
+        // “new visitors” deltas have a realistic comparison base).
+        createdAt: pastDate(randInt(3, 50)),
+        joinedAt: pastDate(randInt(3, 50)).toISOString().slice(0, 10),
       })),
     )
     .returning({ id: (await import('../src/schema')).members.id });

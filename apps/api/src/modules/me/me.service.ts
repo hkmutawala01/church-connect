@@ -15,6 +15,7 @@ import {
   notifications,
   prayerRequests,
   receipts,
+  services,
   smallGroups,
   groupMembers,
   runAsTenant,
@@ -70,7 +71,7 @@ export class MeService {
     }, userId);
   }
 
-  /** Home dashboard: announcements, upcoming events, unread count. */
+  /** Home dashboard: announcements, upcoming events, next service, unread count. */
   async summary(tenantId: string, userId: string) {
     const memberId = await this.myMemberId(tenantId, userId).catch(() => null);
     return runAsTenant(this.db, tenantId, async (tx) => {
@@ -95,6 +96,29 @@ export class MeService {
         .orderBy(events.startsAt)
         .limit(5);
 
+      // Next weekly service occurrence (for the home screen's "Next Service" card).
+      const serviceRows = await tx
+        .select({ name: services.name, dayOfWeek: services.dayOfWeek, startTime: services.startTime })
+        .from(services)
+        .where(eq(services.tenantId, tenantId))
+        .orderBy(services.dayOfWeek, services.startTime);
+      let nextService: { name: string; when: string } | null = null;
+      if (serviceRows.length > 0) {
+        const now = new Date();
+        let best: { when: Date; name: string } | null = null;
+        for (const s of serviceRows) {
+          if (s.dayOfWeek == null) continue;
+          const daysAhead = (s.dayOfWeek - now.getUTCDay() + 7) % 7;
+          const [h, m] = (s.startTime ?? '10:00:00').split(':').map(Number);
+          const when = new Date(
+            Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + daysAhead, h ?? 10, m ?? 0),
+          );
+          if (when <= now) when.setUTCDate(when.getUTCDate() + 7);
+          if (!best || when < best.when) best = { when, name: s.name };
+        }
+        if (best) nextService = { name: best.name, when: best.when.toISOString() };
+      }
+
       let unread = 0;
       if (memberId) {
         const [row] = await tx
@@ -104,7 +128,7 @@ export class MeService {
         unread = row?.count ?? 0;
       }
 
-      return { announcements: announcementRows, events: eventRows, unreadNotifications: unread };
+      return { announcements: announcementRows, events: eventRows, nextService, unreadNotifications: unread };
     }, userId);
   }
 

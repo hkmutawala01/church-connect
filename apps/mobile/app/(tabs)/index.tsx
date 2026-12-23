@@ -9,6 +9,7 @@ import { palette, spacing, typography } from '../../src/lib/theme';
 interface Summary {
   announcements: { id: string; title: string; body: string; publishedAt: string | null }[];
   events: { id: string; title: string; startsAt: string; location: string | null; category: string }[];
+  nextService: { name: string; when: string } | null;
   unreadNotifications: number;
 }
 
@@ -43,12 +44,22 @@ export default function Home() {
 
   const accent = session?.accentColor ?? palette.gold;
 
+  const tiles: { label: string; route: string }[] = [
+    { label: 'Bible', route: '/(tabs)/bible' },
+    { label: 'Sermons', route: '/sermons' },
+    { label: 'Events', route: '/(tabs)/events' },
+    { label: 'Giving', route: '/(tabs)/give' },
+    { label: 'Groups', route: '/groups' },
+    { label: 'Prayer', route: '/prayer' },
+  ];
+
   return (
     <Screen>
       <View style={styles.hero}>
         <View>
           <Text style={styles.heroHello}>Welcome back,</Text>
           <Text style={styles.heroName}>{session?.userName ?? 'Friend'}</Text>
+          <Text style={styles.heroTagline}>Grow in Faith. Together in Christ.</Text>
         </View>
         <Pressable onPress={() => router.push('/notifications')}>
           <View style={styles.bell}>
@@ -62,11 +73,28 @@ export default function Home() {
       {offline ? <Badge text="Showing offline copy" tone="warning" /> : null}
       <ErrorBanner message={error} />
 
-      <View style={styles.quickRow}>
-        <QuickTile label="Sermons" accent={accent} onPress={() => router.push('/sermons')} />
-        <QuickTile label="Prayer" accent={accent} onPress={() => router.push('/prayer')} />
-        <QuickTile label="Groups" accent={accent} onPress={() => router.push('/groups')} />
-        <QuickTile label="Profile" accent={accent} onPress={() => router.push('/profile')} />
+      {summary?.nextService ? (
+        <AppCard>
+          <View style={styles.nextService}>
+            <View style={styles.nextServiceIcon}>
+              <Text style={{ fontSize: 20 }}>🗓</Text>
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.nextServiceLabel}>Next Service</Text>
+              <Text style={styles.nextServiceTitle}>{summary.nextService.name}</Text>
+              <Text style={typography.small}>{formatServiceWhen(summary.nextService.when)}</Text>
+            </View>
+            <Pressable onPress={() => router.push('/(tabs)/events')}>
+              <Text style={styles.nextServiceLink}>Details →</Text>
+            </Pressable>
+          </View>
+        </AppCard>
+      ) : null}
+
+      <View style={styles.quickGrid}>
+        {tiles.map((tile) => (
+          <QuickTile key={tile.label} label={tile.label} accent={accent} onPress={() => router.push(tile.route as never)} />
+        ))}
       </View>
 
       <SectionTitle>Upcoming at {session?.tenantName ?? 'church'}</SectionTitle>
@@ -116,10 +144,16 @@ function formatDate(iso: string): string {
   return d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
 }
 
+function formatServiceWhen(iso: string): string {
+  const d = new Date(iso);
+  return `${d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })} · ${d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`;
+}
+
 const styles = StyleSheet.create({
   hero: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   heroHello: { ...typography.small },
   heroName: { fontSize: 22, fontWeight: '800', color: palette.text },
+  heroTagline: { ...typography.small, fontStyle: 'italic', marginTop: 2 },
   bell: {
     width: 40,
     height: 40,
@@ -128,9 +162,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  quickRow: { flexDirection: 'row', gap: spacing.sm },
+  nextService: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  nextServiceIcon: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: palette.navy,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  nextServiceLabel: { ...typography.small, textTransform: 'uppercase', letterSpacing: 0.5 },
+  nextServiceTitle: { fontSize: 17, fontWeight: '800', color: palette.navy },
+  nextServiceLink: { color: palette.navy, fontWeight: '700', fontSize: 13 },
+  quickGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   tile: {
-    flex: 1,
+    width: '31%',
+    flexGrow: 1,
     backgroundColor: palette.white,
     borderRadius: 14,
     borderWidth: 1,
