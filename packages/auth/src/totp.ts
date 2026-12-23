@@ -95,15 +95,29 @@ export function verifyTotp(
   at: Date = new Date(),
   window: number = TOTP_WINDOW,
 ): boolean {
+  return verifyTotpStep(secret, code, at, window) !== null;
+}
+
+/**
+ * Verifies and returns the MATCHED TIMESTEP (audit round 3, M2) so callers
+ * can reject replays: a code matching a step that was already accepted must
+ * not be accepted again within its validity window. Returns null on failure.
+ */
+export function verifyTotpStep(
+  secret: string,
+  code: string,
+  at: Date = new Date(),
+  window: number = TOTP_WINDOW,
+): number | null {
   const normalized = code.replace(/\s+/g, '').trim();
-  if (!/^\d{6,8}$/.test(normalized)) return false;
+  if (!/^\d{6,8}$/.test(normalized)) return null;
   const key = base32Decode(secret);
   const counter = Math.floor(at.getTime() / 1000 / TOTP_STEP_SECONDS);
   for (let drift = -window; drift <= window; drift++) {
     const expected = hotp(key, counter + drift, normalized.length);
-    if (timingSafeEqual(Buffer.from(expected), Buffer.from(normalized))) return true;
+    if (timingSafeEqual(Buffer.from(expected), Buffer.from(normalized))) return counter + drift;
   }
-  return false;
+  return null;
 }
 
 /** otpauth:// provisioning URI (render as a QR code in authenticator apps). */

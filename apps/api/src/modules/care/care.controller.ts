@@ -35,6 +35,28 @@ const caseNoteSchema = z.object({
   authorMemberId: uuidSchema.optional(),
 });
 
+// Audit round 3, M4: every request body is schema-validated — these
+// previously-raw update routes could carry arbitrary keys/sizes.
+const caseUpdateSchema = z.object({
+  status: z.enum(['open', 'in_progress', 'resolved', 'closed']).optional(),
+  assignedPastorMemberId: uuidSchema.optional(),
+});
+
+const visitCompleteSchema = z.object({
+  notes: z.string().trim().max(4000).optional(),
+});
+
+const welfareAssessmentSchema = z.object({
+  needsLevel: z.enum(['low', 'moderate', 'high', 'critical']),
+  notes: z.string().trim().max(4000).optional(),
+  assessorMemberId: uuidSchema.optional(),
+});
+
+const checkinSchema = z.object({
+  childId: uuidSchema,
+  classroomId: uuidSchema.optional(),
+});
+
 const visitSchema = z.object({
   caseId: uuidSchema.optional(),
   memberId: uuidSchema,
@@ -161,7 +183,7 @@ export class PastoralController {
   async updateCase(
     @CurrentContext() ctx: TenantRequestContext,
     @Param('id') id: string,
-    @Body() body: { status?: string; assignedPastorMemberId?: string },
+    @Body(new ZodValidationPipe(caseUpdateSchema)) body: { status?: string; assignedPastorMemberId?: string },
   ) {
     return this.careService.updateCase(ctx.tenantId!, ctx.userId, id, body);
   }
@@ -194,7 +216,11 @@ export class PastoralController {
 
   @Patch('visits/:id/complete')
   @RequirePermissions('pastoral:write')
-  async completeVisit(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string, @Body() body: { notes?: string }) {
+  async completeVisit(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(visitCompleteSchema)) body: { notes?: string },
+  ) {
     return this.careService.completeVisit(ctx.tenantId!, ctx.userId, id, body?.notes);
   }
 }
@@ -224,7 +250,7 @@ export class WelfareController {
   async assess(
     @CurrentContext() ctx: TenantRequestContext,
     @Param('id') id: string,
-    @Body() body: { needsLevel: string; notes?: string; assessorMemberId?: string },
+    @Body(new ZodValidationPipe(welfareAssessmentSchema)) body: { needsLevel: string; notes?: string; assessorMemberId?: string },
   ) {
     return this.careService.assessWelfare(ctx.tenantId!, ctx.userId, id, body);
   }
@@ -286,7 +312,7 @@ export class ChildrenController {
   @RequirePermissions('children:write')
   async checkin(
     @CurrentContext() ctx: TenantRequestContext,
-    @Body() body: { childId: string; classroomId?: string },
+    @Body(new ZodValidationPipe(checkinSchema)) body: { childId: string; classroomId?: string },
   ) {
     return this.childrenService.checkin(ctx.tenantId!, ctx.userId, body);
   }

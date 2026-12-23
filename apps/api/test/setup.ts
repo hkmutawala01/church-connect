@@ -43,9 +43,10 @@ async function globalSetup({ provide }: GlobalSetupContext) {
   process.env.DATABASE_OWNER_URL = testUrl;
 
   // Same scripts the database package's own tests use (TS transpiled by
-  // vitest through the aliases in vitest.config.ts).
+  // vitest through the aliases in vitest.config.ts). The app URL carries the
+  // church_app password the runtime-role bootstrap synchronises (C1/C2).
   const { applyMigrations } = await import('@database-scripts/migrate');
-  await applyMigrations(testUrl);
+  await applyMigrations(testUrl, appUrl);
 
   const { createPool, createDb } = await import('@database-src/client');
   const { runSeed } = await import('@database-scripts/seed');

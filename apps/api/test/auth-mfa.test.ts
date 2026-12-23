@@ -144,16 +144,30 @@ describe('MFA (TOTP) lifecycle', () => {
     const bad = await request(app.getHttpServer())
       .post('/v1/auth/mfa/verify')
       .set('X-Forwarded-For', nextIp())
-      .send({ mfaToken: challenge.body.mfaToken, code: '000000' });
+      .send({ mfaToken: challenge.body.mfaToken, code: '000000'});
     expect(bad.status).toBe(401);
 
+    // Audit round 3, M2: the activation code's timestep was already
+    // consumed — codes are single-use per step, so drive the login with the
+    // NEXT step's code (still within the accepted ±1 window).
+    const nextStepCode = currentTotpCode(plaintext, new Date(Date.now() + 30_500));
     const ok = await request(app.getHttpServer())
       .post('/v1/auth/mfa/verify')
       .set('X-Forwarded-For', nextIp())
-      .send({ mfaToken: challenge.body.mfaToken, code: currentTotpCode(plaintext) });
+      .send({ mfaToken: challenge.body.mfaToken, code: nextStepCode });
     expect(ok.status).toBe(200);
     expect(ok.body.tokens.accessToken).toEqual(expect.any(String));
     expect(ok.body.user.email).toBe(MEMBER_EMAIL);
+
+    // M2 replay: the SAME code, even seconds later in the same window, is
+    // rejected — the step was consumed by the login above.
+    const replayChallenge = await rawLogin(app, MEMBER_EMAIL);
+    const replay = await request(app.getHttpServer())
+      .post('/v1/auth/mfa/verify')
+      .set('X-Forwarded-For', nextIp())
+      .send({ mfaToken: replayChallenge.body.mfaToken, code: nextStepCode });
+    expect(replay.status).toBe(401);
+    expect(replay.body.message).toMatch(/already used/i);
 
     const selected = await request(app.getHttpServer())
       .post('/v1/auth/select-tenant')
@@ -165,6 +179,8 @@ describe('MFA (TOTP) lifecycle', () => {
   });
 
   it('accepts a backup code exactly once (atomic single use)', async () => {
+    // Fresh per-user bucket: the replay assertions above consumed attempts.
+    await db.query(`DELETE FROM rate_limit_counters WHERE bucket_key LIKE 'auth:mfa-user:%'`);
     const challenge = await rawLogin(app, MEMBER_EMAIL);
     const res = await request(app.getHttpServer())
       .post('/v1/auth/mfa/verify')

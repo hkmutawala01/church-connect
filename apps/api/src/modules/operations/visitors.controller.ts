@@ -1,5 +1,6 @@
 import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
+import { z } from 'zod';
 import {
   followupCreateSchema,
   paginationSchema,
@@ -10,6 +11,11 @@ import { CurrentContext, RequirePermissions } from '../../common/auth.decorators
 import type { TenantRequestContext } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
 import { VisitorsService } from './visitors.service';
+
+// Audit round 3, M4: previously-raw follow-up body is schema-validated.
+const followupCompleteSchema = z.object({
+  notes: z.string().trim().max(4000).optional(),
+});
 
 @ApiTags('visitors')
 @Controller('visitors')
@@ -70,7 +76,7 @@ export class VisitorsController {
   async completeFollowup(
     @CurrentContext() ctx: TenantRequestContext,
     @Param('id') id: string,
-    @Body() body: { notes?: string },
+    @Body(new ZodValidationPipe(followupCompleteSchema)) body: { notes?: string },
   ) {
     return this.visitorsService.completeFollowup(ctx.tenantId!, ctx.userId, id, body?.notes);
   }

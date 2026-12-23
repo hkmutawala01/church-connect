@@ -167,7 +167,14 @@ export class RateLimitService {
   }
 }
 
-/** Best-effort client IP from proxied requests (single trusted hop). */
-export function clientIpOf(request: { ip?: string; ips?: string[] }): string {
-  return request.ips?.[0] ?? request.ip ?? 'unknown';
+/**
+ * Trust-aware client IP (audit round 3, H5): ALWAYS req.ip — Express resolves
+ * it through the TRUSTED_PROXIES configuration only. X-Forwarded-For entries
+ * left of the last trusted hop (attacker-controlled) are already discarded
+ * by Express there; reading req.ips[0] instead would resurrect exactly that
+ * spoofed leftmost entry. Without a configured proxy, req.ip is the socket
+ * address and any client-supplied header is ignored.
+ */
+export function clientIpOf(request: { ip?: string }): string {
+  return request.ip ?? 'unknown';
 }

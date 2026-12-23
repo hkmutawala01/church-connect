@@ -13,9 +13,51 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { loadAppConfig } from '@church-connect/config';
 import { loadEnv, PACKAGE_ROOT } from './env';
 
-export async function applyMigrations(ownerUrl: string): Promise<void> {
+/**
+ * Bootstrap the runtime role BEFORE any schema migration (audit round 3,
+ * C1 + C2). The drizzle migrations 0005/0006 already `GRANT ... TO
+ * church_app`, so the role must exist first — previously it was only
+ * created by policy file 0001 afterwards, which made `pnpm db:migrate`
+ * fail on every empty database.
+ *
+ * The password is NEVER hardcoded (C2): it is taken from the application's
+ * DATABASE_URL — in production that value comes from the deployment
+ * secret, and this bootstrap rotates the existing role password to match
+ * it, so any previously-published default is replaced on the next migrate.
+ */
+export async function ensureRuntimeRole(ownerPool: Pool, appDatabaseUrl: string): Promise<void> {
+  const url = new URL(appDatabaseUrl);
+  const username = decodeURIComponent(url.username);
+  const password = decodeURIComponent(url.password);
+  if (username !== 'church_app') {
+    throw new Error(
+      `The application must connect as the 'church_app' role (found '${username}' in DATABASE_URL) — ` +
+        'row-level security grants target church_app.',
+    );
+  }
+  // Double single-quotes for a safe SQL string literal; the value comes from
+  // the deployment's own secret, never from user input.
+  const escaped = password.replace(/'/g, "''");
+  await ownerPool.query(`
+    DO $$
+    BEGIN
+      IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'church_app') THEN
+        CREATE ROLE church_app LOGIN PASSWORD '${escaped}';
+      ELSE
+        -- Rotate to the configured secret (C2): replaces any earlier
+        -- default password, e.g. from installs created before this fix.
+        ALTER ROLE church_app LOGIN PASSWORD '${escaped}';
+      END IF;
+    END $$;
+  `);
+  await ownerPool.query('GRANT USAGE ON SCHEMA public TO church_app');
+}
+
+export async function applyMigrations(ownerUrl: string, appDatabaseUrl: string): Promise<void> {
   const pool = new Pool({ connectionString: ownerUrl, max: 1 });
   try {
+    await ensureRuntimeRole(pool, appDatabaseUrl);
+
     const db = drizzle(pool);
     await migrate(db, { migrationsFolder: path.join(PACKAGE_ROOT, 'drizzle') });
     console.log('Schema migrations applied.');
@@ -50,7 +92,7 @@ export async function applyMigrations(ownerUrl: string): Promise<void> {
 async function main() {
   loadEnv();
   const config = loadAppConfig();
-  await applyMigrations(config.databaseOwnerUrl);
+  await applyMigrations(config.databaseOwnerUrl, config.DATABASE_URL);
 }
 
 if (require.main === module) {

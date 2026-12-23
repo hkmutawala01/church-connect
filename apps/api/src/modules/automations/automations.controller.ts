@@ -52,7 +52,11 @@ export class AutomationsController {
     return this.automationService.createRule(ctx.tenantId!, ctx.userId, body);
   }
 
+  // Audit round 3, H1: rules control notification text sent to leaders —
+  // editing and deleting them are privileged actions. Every route on this
+  // controller now requires an explicit permission (deny by default).
   @Patch('rules/:id')
+  @RequirePermissions('settings:write')
   async update(
     @CurrentContext() ctx: TenantRequestContext,
     @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
@@ -62,6 +66,7 @@ export class AutomationsController {
   }
 
   @Delete('rules/:id')
+  @RequirePermissions('settings:write')
   async remove(
     @CurrentContext() ctx: TenantRequestContext,
     @Param('id', new ZodValidationPipe(uuidSchema)) id: string,

@@ -157,11 +157,38 @@ export function createApiClient(options: ApiClientOptions) {
     },
 
     auth: {
+      /**
+       * Audit round 3, H6: registration no longer returns tokens — the
+       * account starts unverified. Dev/demo responses include the
+       * verification token; production delivers it by email only.
+       */
       register: (input: { email: string; password: string; firstName: string; lastName: string; phone?: string }) =>
-        request<{ user: AuthSession['user']; tokens: AuthTokens }>('/auth/register', {
+        request<{
+          user: AuthSession['user'];
+          verification: { required: true; token?: string; expiresAt: string };
+        }>('/auth/register', {
           method: 'POST',
           body: input,
-          expectsTokens: true,
+        }),
+      verifyEmail: (token: string) =>
+        request<{ ok: true }>('/auth/verify-email', {
+          method: 'POST',
+          body: { token },
+        }),
+      forgotPassword: (email: string) =>
+        request<{ ok: true }>('/auth/forgot-password', {
+          method: 'POST',
+          body: { email },
+        }),
+      resetPassword: (input: { token: string; newPassword: string }) =>
+        request<{ ok: true }>('/auth/reset-password', {
+          method: 'POST',
+          body: input,
+        }),
+      changePassword: (input: { currentPassword: string; newPassword: string }) =>
+        request<{ ok: true }>('/auth/change-password', {
+          method: 'POST',
+          body: input,
         }),
       login: (input: { email: string; password: string }) =>
         request<LoginResult>('/auth/login', {

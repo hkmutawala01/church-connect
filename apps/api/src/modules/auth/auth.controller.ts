@@ -17,6 +17,7 @@ import {
   registerSchema,
   selectTenantSchema,
 } from '@church-connect/validation';
+import { z } from 'zod';
 import type { AuthSession, AuthTokens, LoginResult } from '@church-connect/types';
 import { APP_CONFIG } from '../../common/tokens';
 import type { AppConfig } from '@church-connect/config';
@@ -68,14 +69,88 @@ export class AuthController {
   async register(
     @Req() req: Request,
     @Body(new ZodValidationPipe(registerSchema)) body: { email: string; password: string; firstName: string; lastName: string; phone?: string },
-    @Res({ passthrough: true }) res: Response,
   ) {
     if (!(await this.rateLimit.consume({ key: `auth:register:${clientIpOf(req)}`, limit: 5, windowMs: 60 * 60 * 1000 })).allowed) {
       throw rateLimited();
     }
-    const result = await this.authService.register({ ...body, ip: req.ip });
-    this.setCookies(res, result.tokens);
-    return result;
+    // Audit round 3, H6: no session is issued here — the account starts
+    // unverified and login stays closed until the email token is used.
+    return this.authService.register({ ...body, ip: req.ip });
+  }
+
+  /** Consume the single-use email-verification token (from registration). */
+  @Public()
+  @HttpCode(200)
+  @Post('verify-email')
+  async verifyEmail(
+    @Req() req: Request,
+    @Body(new ZodValidationPipe(z.object({ token: z.string().min(20).max(200) }))) body: { token: string },
+  ) {
+    if (!(await this.rateLimit.consume({ key: `auth:verify:${clientIpOf(req)}`, limit: 20, windowMs: 60 * 60 * 1000 })).allowed) {
+      throw rateLimited();
+    }
+    return this.authService.verifyEmail({ ...body, ip: req.ip });
+  }
+
+  /** Password reset request — response is ALWAYS generic (no account enumeration). */
+  @Public()
+  @HttpCode(200)
+  @Post('forgot-password')
+  async forgotPassword(
+    @Req() req: Request,
+    @Body(new ZodValidationPipe(z.object({ email: z.string().email().max(200) }))) body: { email: string },
+  ) {
+    if (!(await this.rateLimit.consume({ key: `auth:forgot:${clientIpOf(req)}`, limit: 5, windowMs: 60 * 60 * 1000 })).allowed) {
+      throw rateLimited();
+    }
+    return this.authService.requestPasswordReset({ ...body, ip: req.ip });
+  }
+
+  /** Password reset confirmation — single-use token + new password. */
+  @Public()
+  @HttpCode(200)
+  @Post('reset-password')
+  async resetPassword(
+    @Req() req: Request,
+    @Body(
+      new ZodValidationPipe(
+        z.object({
+          token: z.string().min(20).max(200),
+          newPassword: z.string().min(10).max(128),
+        }),
+      ),
+    ) body: { token: string; newPassword: string },
+  ) {
+    if (!(await this.rateLimit.consume({ key: `auth:reset:${clientIpOf(req)}`, limit: 10, windowMs: 60 * 60 * 1000 })).allowed) {
+      throw rateLimited();
+    }
+    return this.authService.resetPassword({ ...body, ip: req.ip });
+  }
+
+  /**
+   * Password change for the SIGNED-IN user — requires the current password.
+   * All other sessions are revoked immediately (H4 makes them die at once).
+   */
+  @SelfScope()
+  @Post('change-password')
+  async changePassword(
+    @Req() req: AuthenticatedRequest,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(
+      new ZodValidationPipe(
+        z.object({
+          currentPassword: z.string().min(1).max(128),
+          newPassword: z.string().min(10).max(128),
+        }),
+      ),
+    ) body: { currentPassword: string; newPassword: string },
+  ) {
+    return this.authService.changePassword({
+      userId: user.id,
+      sessionId: user.sessionId,
+      ...body,
+      ip: req.ip,
+    });
   }
 
   @Public()

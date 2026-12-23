@@ -13,8 +13,18 @@ import {
 import { CurrentContext, RequirePermissions } from '../../common/auth.decorators';
 import type { TenantRequestContext } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
+import { z } from 'zod';
 import { GivingService } from './giving.service';
 import { AccountingService } from './accounting.service';
+
+// Audit round 3, M4: previously-raw update bodies are schema-validated.
+const expenseDecisionSchema = z.object({
+  decision: z.enum(['approved', 'rejected', 'paid']),
+});
+
+const bankReconcileSchema = z.object({
+  reconciled: z.boolean(),
+});
 
 @ApiTags('giving')
 @Controller('giving')
@@ -174,7 +184,7 @@ export class AccountingController {
   async decideExpense(
     @CurrentContext() ctx: TenantRequestContext,
     @Param('id') id: string,
-    @Body() body: { decision: 'approved' | 'rejected' | 'paid' },
+    @Body(new ZodValidationPipe(expenseDecisionSchema)) body: { decision: 'approved' | 'rejected' | 'paid' },
   ) {
     return this.accountingService.decideExpense(ctx.tenantId!, ctx.userId, id, body.decision);
   }
@@ -199,7 +209,7 @@ export class AccountingController {
   async reconcile(
     @CurrentContext() ctx: TenantRequestContext,
     @Param('id') id: string,
-    @Body() body: { reconciled: boolean },
+    @Body(new ZodValidationPipe(bankReconcileSchema)) body: { reconciled: boolean },
   ) {
     return this.accountingService.reconcileTransaction(ctx.tenantId!, ctx.userId, id, body.reconciled);
   }

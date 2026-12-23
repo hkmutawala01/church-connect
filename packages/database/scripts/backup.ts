@@ -1,16 +1,22 @@
 /**
- * Logical backup — dumps every table to a compressed JSON file.
+ * Logical backup — dumps every table to a compressed, ENCRYPTED file.
  *
  * Self-contained (uses the pg driver, not pg_dump) so the drill runs
  * anywhere the platform runs. Production may substitute pg_dump; the
  * verification contract in restore.ts stays the same.
  *
+ * Audit round 3, M7: with ENCRYPTION_KEY set (always in production), the
+ * gzip payload is sealed with AES-256-GCM — a stolen backup file is no
+ * longer a plaintext data breach. Pass --no-encrypt to force a plaintext
+ * backup in development only.
+ *
  * Usage:
- *   DATABASE_OWNER_URL=… npx tsx scripts/backup.ts /var/backups/cc.json.gz
+ *   DATABASE_OWNER_URL=… ENCRYPTION_KEY=… npx tsx scripts/backup.ts /var/backups/cc.json.gz.enc
  */
 import fs from 'node:fs';
 import zlib from 'node:zlib';
 import { loadEnv } from './env';
+import { encryptBackup } from './backup-crypto';
 
 interface BackupFile {
   format: 'church-connect/backup/1';
@@ -20,7 +26,16 @@ interface BackupFile {
 
 async function main() {
   loadEnv();
+  const noEncrypt = process.argv.includes('--no-encrypt');
   const outPath = process.argv[2] ?? `backup-${new Date().toISOString().replace(/[:.]/g, '-')}.json.gz`;
+  const encryptionKey = process.env.ENCRYPTION_KEY;
+  const encrypt = !noEncrypt && Boolean(encryptionKey);
+  if (noEncrypt && process.env.NODE_ENV === 'production') {
+    throw new Error('Refusing to write an UNENCRYPTED backup in production (remove --no-encrypt).');
+  }
+  if (!encrypt) {
+    console.warn('[backup] WARNING — writing an UNENCRYPTED backup (no ENCRYPTION_KEY). Never do this in production.');
+  }
   const { createPool } = await import('../src/client');
   const pool = createPool(process.env.DATABASE_OWNER_URL!, 2);
 
@@ -75,8 +90,14 @@ async function main() {
   }
   await pool.end();
 
-  fs.writeFileSync(outPath, zlib.gzipSync(JSON.stringify(backup)));
-  console.log(`[backup] ${backup.tables.length} tables, ${totalRows} rows → ${outPath}`);
+  const gzip = zlib.gzipSync(JSON.stringify(backup));
+  if (encrypt) {
+    fs.writeFileSync(outPath, await encryptBackup(gzip, encryptionKey!));
+    console.log(`[backup] ${backup.tables.length} tables, ${totalRows} rows → ${outPath} (AES-256-GCM encrypted)`);
+  } else {
+    fs.writeFileSync(outPath, gzip);
+    console.log(`[backup] ${backup.tables.length} tables, ${totalRows} rows → ${outPath}`);
+  }
 }
 
 main().catch((err) => {

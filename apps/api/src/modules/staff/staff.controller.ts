@@ -1,0 +1,135 @@
+import { Body, Controller, Delete, Get, HttpCode, HttpException, HttpStatus, Param, Patch, Post, Req } from '@nestjs/common';
+import { ApiTags } from '@nestjs/swagger';
+import type { Request } from 'express';
+import { z } from 'zod';
+import { uuidSchema } from '@church-connect/validation';
+import { Public, RequirePermissions, CurrentContext } from '../../common/auth.decorators';
+import type { TenantRequestContext } from '../../common/auth.decorators';
+import { ZodValidationPipe } from '../../common/zod-validation.pipe';
+import { clientIpOf, RateLimitService } from '../../common/rate-limit.service';
+import { StaffService } from './staff.service';
+
+const inviteCreateSchema = z.object({
+  email: z.string().trim().toLowerCase().email().max(200),
+  roleKey: z.string().trim().min(2).max(60),
+});
+
+const roleChangeSchema = z.object({
+  roleKey: z.string().trim().min(2).max(60),
+});
+
+const statusChangeSchema = z.object({
+  status: z.enum(['active', 'suspended']),
+});
+
+const acceptInviteSchema = z.object({
+  token: z.string().min(20).max(200),
+  password: z.string().min(10).max(128),
+  firstName: z.string().trim().min(1).max(80),
+  lastName: z.string().trim().min(1).max(80),
+});
+
+/**
+ * Staff management (audit round 3, C8): invite, role assignment and
+ * deactivation — the flows a church needs day-to-day, previously only the
+ * onboarding script could do. All routes are tenant-scoped and
+ * permission-gated (deny by default).
+ */
+@ApiTags('staff')
+@Controller('staff')
+export class StaffController {
+  constructor(
+    private readonly staffService: StaffService,
+    private readonly rateLimit: RateLimitService,
+  ) {}
+
+  @Get()
+  @RequirePermissions('members:read')
+  async list(@CurrentContext() ctx: TenantRequestContext) {
+    return { items: await this.staffService.list(ctx.tenantId!, ctx.userId) };
+  }
+
+  @Get('roles')
+  @RequirePermissions('members:read')
+  async roles(@CurrentContext() ctx: TenantRequestContext) {
+    return { items: await this.staffService.listRoles(ctx.tenantId!, ctx.userId) };
+  }
+
+  @Get('invites')
+  @RequirePermissions('members:read')
+  async listInvites(@CurrentContext() ctx: TenantRequestContext) {
+    return { items: await this.staffService.listInvites(ctx.tenantId!, ctx.userId) };
+  }
+
+  @Post('invites')
+  @RequirePermissions('members:write')
+  async createInvite(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Body(new ZodValidationPipe(inviteCreateSchema)) body: z.infer<typeof inviteCreateSchema>,
+  ) {
+    return this.staffService.createInvite(ctx.tenantId!, ctx.userId, body);
+  }
+
+  @Delete('invites/:id')
+  @RequirePermissions('members:write')
+  async revokeInvite(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+  ) {
+    await this.staffService.revokeInvite(ctx.tenantId!, ctx.userId, id);
+    return { ok: true };
+  }
+
+  @Patch(':userId/role')
+  @RequirePermissions('members:write')
+  async changeRole(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('userId', new ZodValidationPipe(uuidSchema)) userId: string,
+    @Body(new ZodValidationPipe(roleChangeSchema)) body: z.infer<typeof roleChangeSchema>,
+  ) {
+    await this.staffService.changeRole(ctx.tenantId!, ctx.userId, userId, body);
+    return { ok: true };
+  }
+
+  @Patch(':userId/status')
+  @RequirePermissions('members:write')
+  async setStatus(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('userId', new ZodValidationPipe(uuidSchema)) userId: string,
+    @Body(new ZodValidationPipe(statusChangeSchema)) body: z.infer<typeof statusChangeSchema>,
+  ) {
+    await this.staffService.setMembershipStatus(ctx.tenantId!, ctx.userId, userId, body);
+    return { ok: true };
+  }
+
+  @Delete(':userId')
+  @RequirePermissions('members:delete')
+  async deactivate(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('userId', new ZodValidationPipe(uuidSchema)) userId: string,
+  ) {
+    await this.staffService.deactivateAccount(ctx.tenantId!, ctx.userId, userId);
+    return { ok: true };
+  }
+
+  /**
+   * Accept a staff invitation (public, single-use token). Rate-limited to
+   * resist token brute force; the token itself is 256-bit random and only
+   * its hash is stored.
+   */
+  @Public()
+  @HttpCode(200)
+  @Post('accept-invite')
+  async acceptInvite(
+    @Req() req: Request,
+    @Body(new ZodValidationPipe(acceptInviteSchema)) body: z.infer<typeof acceptInviteSchema>,
+  ) {
+    if (!(await this.rateLimit.consume({ key: `staff:accept:${clientIpOf(req)}`, limit: 10, windowMs: 60 * 60 * 1000 })).allowed) {
+      throw new HttpException(
+        { code: 'RATE_LIMITED', message: 'Too many attempts. Please wait a moment and try again.' },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    return this.staffService.acceptInvite(body, req.ip);
+  }
+}

@@ -16,6 +16,7 @@
 import fs from 'node:fs';
 import zlib from 'node:zlib';
 import { loadEnv } from './env';
+import { decryptBackup, isEncryptedBackup } from './backup-crypto';
 
 interface BackupFile {
   format: 'church-connect/backup/1';
@@ -30,7 +31,12 @@ async function main() {
     throw new Error('RESTORE_FILE must point at a backup file');
   }
   const restoreDb = process.env.RESTORE_DB ?? 'church_connect_drill';
-  const backup: BackupFile = JSON.parse(zlib.gunzipSync(fs.readFileSync(file)).toString()) as BackupFile;
+  const raw = fs.readFileSync(file);
+  if (isEncryptedBackup(raw) && !process.env.ENCRYPTION_KEY) {
+    throw new Error('This backup is encrypted — set ENCRYPTION_KEY to restore it.');
+  }
+  const gzip = await decryptBackup(raw, process.env.ENCRYPTION_KEY ?? '');
+  const backup: BackupFile = JSON.parse(zlib.gunzipSync(gzip).toString()) as BackupFile;
   if (backup.format !== 'church-connect/backup/1') throw new Error(`Unknown backup format: ${backup.format}`);
 
   const { createPool } = await import('../src/client');
@@ -48,7 +54,7 @@ async function main() {
   process.env.DATABASE_OWNER_URL = `${adminUrl.protocol}//${adminUrl.username}:${adminUrl.password}@${adminUrl.host}/${restoreDb}`;
   process.env.DATABASE_URL = `postgres://church_app:church_app@${adminUrl.host}/${restoreDb}`;
   const { applyMigrations } = await import('./migrate');
-  await applyMigrations(process.env.DATABASE_OWNER_URL);
+  await applyMigrations(process.env.DATABASE_OWNER_URL, process.env.DATABASE_URL);
   console.log('[restore] schema + policies applied');
 
   // 3. Insert rows. `session_replication_role = replica` suspends FK

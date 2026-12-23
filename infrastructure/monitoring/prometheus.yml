@@ -1,8 +1,10 @@
 # Prometheus scrape config — Church Connect platform.
 # Deploy: prometheus --config.file=infrastructure/monitoring/prometheus.yml
 #
-# The API exposes /v1/health for liveness; application metrics are scraped
-# from the Node.js runtime exporter and PostgreSQL from postgres_exporter.
+# Audit round 3, M6: the API exposes its OWN metrics at /v1/metrics on the
+# API port (4000) — the previous config scraped port 9464, where nothing
+# listens, and the alert rules referenced metrics that were never emitted.
+# Restrict this path at the ingress to the Prometheus scraper.
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
@@ -12,9 +14,9 @@ rule_files:
 
 scrape_configs:
   - job_name: church-connect-api
-    metrics_path: /metrics
+    metrics_path: /v1/metrics
     static_configs:
-      - targets: ["api.church-connect.svc.cluster.local:9464"]
+      - targets: ["api.church-connect.svc.cluster.local:4000"]
   - job_name: postgresql
     static_configs:
       - targets: ["postgres-exporter.church-connect.svc.cluster.local:9187"]

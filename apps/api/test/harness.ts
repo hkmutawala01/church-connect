@@ -18,13 +18,21 @@ let ipCounter = 1;
 
 /**
  * Boots the app the same way main.ts does for the parts that matter to the
- * tests (trusted proxy for client IPs). Global prefix /v1 included.
+ * tests (client-IP trust) — global prefix /v1 included.
+ *
+ * `trustProxy: 'loopback'` (default) trusts ONLY the loopback "proxy" the
+ * supertest client connects through, mirroring a production deployment's
+ * TRUSTED_PROXIES (X-Forwarded-For is honoured from exactly that hop).
+ * `trustProxy: 'off'` matches an API with NO configured proxies — used by
+ * the H5 tests to prove spoofed XFF cannot bypass rate limits there.
  *
  * `darajaClient` swaps in a stubbed live-mode client to drive the
  * LIVE-mode payment verification paths (forged callbacks, provider-denied
  * claims, outage fail-closed) without real Safaricom traffic.
  */
-export async function bootApp(opts?: { darajaClient?: DarajaClient }): Promise<INestApplication> {
+export async function bootApp(
+  opts?: { darajaClient?: DarajaClient; trustProxy?: 'loopback' | 'off' },
+): Promise<INestApplication> {
   // Guard: the app MUST run against the dedicated API test database the
   // global setup created — never a development database.
   const ctx = testContext();
@@ -38,7 +46,11 @@ export async function bootApp(opts?: { darajaClient?: DarajaClient }): Promise<I
   const app = moduleRef.createNestApplication();
   app.setGlobalPrefix('v1');
   const expressApp = app.getHttpAdapter().getInstance() as { set: (k: string, v: unknown) => void };
-  expressApp.set('trust proxy', 1);
+  if (opts?.trustProxy === 'off') {
+    expressApp.set('trust proxy', false);
+  } else {
+    expressApp.set('trust proxy', ['127.0.0.1', '::ffff:127.0.0.1']);
+  }
   await app.init();
   return app;
 }
@@ -106,6 +118,8 @@ export function authed(app: INestApplication, session: Session) {
         .patch(url)
         .set('Authorization', `Bearer ${session.accessToken}`)
         .send((body ?? {}) as object),
+    delete: (url: string) =>
+      request(app.getHttpServer()).delete(url).set('Authorization', `Bearer ${session.accessToken}`),
   };
 }
 

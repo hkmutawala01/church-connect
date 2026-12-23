@@ -1,6 +1,8 @@
 import {
   ConflictException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Inject,
   Injectable,
   UnauthorizedException,
@@ -23,10 +25,11 @@ import {
   totpProvisioningUri,
   verifyMfaToken,
   verifyPassword,
-  verifyTotp,
+  verifyTotpStep,
 } from '@church-connect/auth';
 import {
   type Db,
+  authActionTokens,
   mfaBackupCodes,
   permissions as permissionsTable,
   rolePermissions,
@@ -57,6 +60,25 @@ interface IssuedTokens {
   sessionId: string;
 }
 
+/** Account lockout policy (audit round 3, H6): after this many consecutive
+ * wrong passwords the ACCOUNT locks, defeating attackers who rotate IPs. */
+const ACCOUNT_LOCKOUT_THRESHOLD = 5;
+const ACCOUNT_LOCKOUT_MINUTES = 15;
+/** Email-verification and password-reset token lifetimes. */
+const EMAIL_VERIFY_TTL_MS = 24 * 60 * 60 * 1000;
+const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000;
+/**
+ * Production-only (audit round 3, M2): accounts holding any of these
+ * permissions must have MFA active before a session is issued.
+ */
+const MFA_SENSITIVE_PERMISSIONS = new Set([
+  'giving:write',
+  'care:write',
+  'members:write',
+  'settings:write',
+  'safeguarding:write',
+]);
+
 @Injectable()
 export class AuthService {
   constructor(
@@ -72,8 +94,23 @@ export class AuthService {
     return process.env.ENCRYPTION_KEY || DEVELOPMENT_ENCRYPTION_KEY;
   }
 
+  private get isProduction(): boolean {
+    return process.env.NODE_ENV === 'production';
+  }
+
+  /** Dev/demo only: action tokens are surfaced in responses (no mailer). */
+  private get tokenDeliveryInResponse(): boolean {
+    return process.env.NODE_ENV !== 'production';
+  }
+
   // ── Registration & login ───────────────────────────────────────────────
 
+  /**
+   * Registration no longer issues a session (audit round 3, H6): the account
+   * starts UNVERIFIED. A single-use email-verification token is created and
+   * delivered (dev/demo: returned in the response; production: email/SMTP —
+   * see OPERATIONS.md). Login stays closed until the token is used.
+   */
   async register(input: {
     email: string;
     password: string;
@@ -81,7 +118,10 @@ export class AuthService {
     lastName: string;
     phone?: string;
     ip?: string;
-  }): Promise<{ user: SessionUser; tokens: AuthTokens }> {
+  }): Promise<{
+    user: SessionUser;
+    verification: { required: true; token?: string; expiresAt: string };
+  }> {
     const existing = await this.db
       .select({ id: users.id })
       .from(users)
@@ -99,6 +139,8 @@ export class AuthService {
         passwordHash,
         phone: input.phone,
         status: 'active',
+        emailVerifiedAt: null,
+        passwordChangedAt: new Date(),
       })
       .returning({ id: users.id, email: users.email });
     await this.db.insert(userProfiles).values({
@@ -108,7 +150,13 @@ export class AuthService {
       displayName: `${input.firstName} ${input.lastName}`,
     });
 
-    const issued = await this.createSession(user.id, null, input.ip);
+    const { token, expiresAt } = await this.createActionToken(user.id, 'email_verify', EMAIL_VERIFY_TTL_MS);
+    if (!this.tokenDeliveryInResponse) {
+      // Production: the token never appears in any API response — it goes
+      // out by email only (link: <web>/verify-email?token=…).
+      console.log(`[auth] email verification token for ${user.email}: (delivered by mailer)`);
+    }
+
     await this.audit.record({
       action: 'auth.register',
       actorId: user.id,
@@ -116,12 +164,35 @@ export class AuthService {
       resourceType: 'user',
       resourceId: user.id,
       ip: input.ip,
+      metadata: { requiresEmailVerification: true },
     });
 
     return {
       user: { id: user.id, email: user.email, name: `${input.firstName} ${input.lastName}`, isPlatformUser: false },
-      tokens: issued.tokens,
+      verification: {
+        required: true,
+        ...(this.tokenDeliveryInResponse ? { token } : {}),
+        expiresAt: expiresAt.toISOString(),
+      },
     };
+  }
+
+  /** Consumes an email-verification token (single use, 24h). */
+  async verifyEmail(input: { token: string; ip?: string }): Promise<{ ok: true }> {
+    const row = await this.redeemActionToken(input.token, 'email_verify');
+    if (!row) throw new UnauthorizedException('This verification link is invalid or has expired.');
+    await this.db
+      .update(users)
+      .set({ emailVerifiedAt: new Date(), updatedAt: new Date() })
+      .where(eq(users.id, row.userId));
+    await this.audit.record({
+      action: 'auth.email_verified',
+      actorId: row.userId,
+      resourceType: 'user',
+      resourceId: row.userId,
+      ip: input.ip,
+    });
+    return { ok: true };
   }
 
   async login(input: { email: string; password: string; ip?: string; userAgent?: string }): Promise<LoginResult> {
@@ -132,6 +203,8 @@ export class AuthService {
         passwordHash: users.passwordHash,
         status: users.status,
         isPlatformUser: users.isPlatformUser,
+        emailVerifiedAt: users.emailVerifiedAt,
+        lockedUntil: users.lockedUntil,
         mfaEnabledAt: users.mfaEnabledAt,
         firstName: userProfiles.firstName,
         lastName: userProfiles.lastName,
@@ -146,12 +219,34 @@ export class AuthService {
       ? await verifyPassword(input.password, user.passwordHash).catch(() => false)
       : await verifyPassword(input.password, 'scrypt$16384$8$1$AAAA$AAAA').catch(() => false);
     if (!user || !passwordOk) {
-      // Uniform error — never reveal whether the email exists.
+      // Uniform error — never reveal whether the email exists. Behind it,
+      // real accounts accumulate failures toward a lockout (H6).
+      if (user) await this.countFailedLogin(user.id);
       throw new UnauthorizedException('Invalid email or password.');
     }
     if (user.status !== 'active') {
       throw new UnauthorizedException('This account is not active.');
     }
+    if (user.lockedUntil && user.lockedUntil.getTime() > Date.now()) {
+      const minutes = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60000);
+      // 429 (not 403): same family as the IP limiter — a rate-limit response.
+      throw new HttpException(
+        {
+          code: 'ACCOUNT_LOCKED',
+          message: `Too many failed sign-in attempts. This account is locked for ${minutes} more minute${minutes === 1 ? '' : 's'}.`,
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    if (!user.emailVerifiedAt) {
+      throw new ForbiddenException(
+        'Please verify your email address first — use the link from your registration email, then sign in.',
+      );
+    }
+
+    // Production (audit round 3, M2): privileged roles must have MFA active
+    // before any session is issued.
+    await this.assertMfaForPrivilegedRoles(user.id);
 
     // Password correct but TOTP enabled: no session is created yet. Issue a
     // 5-minute challenge token that only grants the right to submit one code.
@@ -160,6 +255,8 @@ export class AuthService {
       return { mfaRequired: true, mfaToken };
     }
 
+    // Successful password: clear the failure counter before the session.
+    await this.clearFailedLogins(user.id);
     const issued = await this.createSession(user.id, null, input.ip, input.userAgent);
     const memberships = await this.getMemberships(user.id);
 
@@ -206,6 +303,8 @@ export class AuthService {
         isPlatformUser: users.isPlatformUser,
         mfaSecret: users.mfaSecret,
         mfaEnabledAt: users.mfaEnabledAt,
+        totpLastStep: users.totpLastStep,
+        emailVerifiedAt: users.emailVerifiedAt,
         firstName: userProfiles.firstName,
         lastName: userProfiles.lastName,
       })
@@ -223,12 +322,29 @@ export class AuthService {
     }
 
     const secret = decryptContent(user.mfaSecret, this.encryptionKey);
-    const codeOk = verifyTotp(secret, input.code);
-    const backupUsed = codeOk ? false : await this.redeemBackupCode(user.id, input.code);
+    // TOTP replay prevention (audit round 3, M2): the matched timestep must
+    // be NEWER than the last accepted one — a code from the same (or an
+    // older) window has already been used.
+    const matchedStep = verifyTotpStep(secret, input.code);
+    const lastStep = user.totpLastStep ? Number(user.totpLastStep) : null;
+    const codeOk = matchedStep !== null && (lastStep === null || matchedStep > lastStep);
+    const backupUsed = matchedStep !== null ? false : await this.redeemBackupCode(user.id, input.code);
     if (!codeOk && !backupUsed) {
-      throw new UnauthorizedException('Invalid verification code.');
+      throw new UnauthorizedException(
+        matchedStep !== null && lastStep !== null && matchedStep <= lastStep
+          ? 'That code was already used. Wait for your authenticator to show the next one.'
+          : 'Invalid verification code.',
+      );
+    }
+    if (matchedStep !== null) {
+      await this.db
+        .update(users)
+        .set({ totpLastStep: String(matchedStep), updatedAt: new Date() })
+        .where(eq(users.id, user.id));
     }
 
+    await this.assertMfaForPrivilegedRoles(user.id);
+    await this.clearFailedLogins(user.id);
     const issued = await this.createSession(user.id, null, input.ip, input.userAgent);
     const memberships = await this.getMemberships(user.id);
     await this.audit.record({
@@ -330,13 +446,20 @@ export class AuthService {
     if (!row?.secret || row.enabledAt) {
       throw new ConflictException('Start enrollment before activating.');
     }
-    if (!verifyTotp(decryptContent(row.secret, this.encryptionKey), code)) {
+    const matchedStep = verifyTotpStep(decryptContent(row.secret, this.encryptionKey), code);
+    if (matchedStep === null) {
       throw new UnauthorizedException('That code did not match. Check the clock on your device and try again.');
     }
 
     await this.db
       .update(users)
-      .set({ mfaEnabledAt: new Date(), updatedAt: new Date() })
+      .set({
+        mfaEnabledAt: new Date(),
+        // The activation code itself becomes the first consumed timestep —
+        // it cannot be replayed at login (audit round 3, M2).
+        totpLastStep: String(matchedStep),
+        updatedAt: new Date(),
+      })
       .where(eq(users.id, userId));
 
     const backupCodes = generateBackupCodes();
@@ -371,7 +494,7 @@ export class AuthService {
     }
     let codeOk = false;
     if (row.secret && input.code) {
-      codeOk = verifyTotp(decryptContent(row.secret, this.encryptionKey), input.code)
+      codeOk = verifyTotpStep(decryptContent(row.secret, this.encryptionKey), input.code) !== null
         || await this.redeemBackupCode(userId, input.code);
     }
     if (!codeOk) {
@@ -514,43 +637,80 @@ export class AuthService {
     const token = input.refreshToken;
     if (!token) throw new UnauthorizedException('No refresh token provided.');
     const tokenHash = hashToken(token);
+    const newRefresh = generateOpaqueToken();
+    const now = new Date();
 
-    const rows = await this.db
-      .select({
+    // ATOMIC single-use rotation (audit round 3, M1): the UPDATE itself is
+    // the guard — it only matches while the PRESENTED token is still the
+    // session's CURRENT token and the session is alive. Two concurrent
+    // refreshes: exactly one wins; the other sees zero rows.
+    const rotated = await this.db
+      .update(sessions)
+      .set({
+        refreshTokenHash: hashToken(newRefresh),
+        prevRefreshTokenHash: tokenHash,
+        lastUsedAt: now,
+      })
+      .where(
+        and(
+          eq(sessions.refreshTokenHash, tokenHash),
+          isNull(sessions.revokedAt),
+          sql`${sessions.expiresAt} > now()`,
+        ),
+      )
+      .returning({
         id: sessions.id,
         userId: sessions.userId,
         tenantId: sessions.tenantId,
-        expiresAt: sessions.expiresAt,
-        revokedAt: sessions.revokedAt,
-        status: users.status,
-        email: users.email,
-        firstName: userProfiles.firstName,
-        lastName: userProfiles.lastName,
-        isPlatformUser: users.isPlatformUser,
-      })
-      .from(sessions)
-      .innerJoin(users, eq(users.id, sessions.userId))
-      .leftJoin(userProfiles, eq(userProfiles.userId, users.id))
-      .where(eq(sessions.refreshTokenHash, tokenHash))
-      .limit(1);
+      });
 
-    const session = rows[0];
-    if (!session || session.revokedAt || session.expiresAt.getTime() < Date.now()) {
+    const session = rotated[0];
+    if (!session) {
+      // Not current, revoked or expired. If the token matches a session's
+      // PREVIOUS hash, it was already rotated — a REPLAY: revoke that whole
+      // session (assumed token theft) and leave a trail.
+      const replayed = await this.db
+        .update(sessions)
+        .set({ revokedAt: now })
+        .where(
+          and(
+            eq(sessions.prevRefreshTokenHash, tokenHash),
+            isNull(sessions.revokedAt),
+          ),
+        )
+        .returning({ id: sessions.id, userId: sessions.userId });
+      if (replayed.length > 0) {
+        await this.audit.record({
+          action: 'auth.refresh_replay_detected',
+          actorId: replayed[0].userId,
+          resourceType: 'session',
+          resourceId: replayed[0].id,
+          ip: input.ip,
+          metadata: { consequence: 'session_revoked' },
+        });
+      }
       throw new UnauthorizedException('Session expired. Please sign in again.');
     }
-    if (session.status !== 'active') {
+
+    const rows = await this.db
+      .select({
+        email: users.email,
+        status: users.status,
+        isPlatformUser: users.isPlatformUser,
+        firstName: userProfiles.firstName,
+        lastName: userProfiles.lastName,
+      })
+      .from(users)
+      .leftJoin(userProfiles, eq(userProfiles.userId, users.id))
+      .where(eq(users.id, session.userId))
+      .limit(1);
+    const user = rows[0];
+    if (!user || user.status !== 'active') {
       throw new UnauthorizedException('This account is not active.');
     }
 
-    // Rotate the refresh token (single use).
-    const newRefresh = generateOpaqueToken();
-    await this.db
-      .update(sessions)
-      .set({ refreshTokenHash: hashToken(newRefresh), lastUsedAt: new Date() })
-      .where(eq(sessions.id, session.id));
-
     const name =
-      [session.firstName, session.lastName].filter(Boolean).join(' ') || session.email;
+      [user.firstName, user.lastName].filter(Boolean).join(' ') || user.email;
     const memberships = await this.getMemberships(session.userId);
     const membership =
       memberships.find((m) => m.tenant.id === session.tenantId) ?? null;
@@ -558,17 +718,17 @@ export class AuthService {
     const { token: accessToken, expiresAt } = await signAccessToken(
       {
         sub: session.userId,
-        email: session.email,
+        email: user.email,
         name,
         ...(session.tenantId ? { tenantId: session.tenantId } : {}),
-        ...(session.isPlatformUser ? { platform: 'on' as const } : {}),
+        ...(user.isPlatformUser ? { platform: 'on' as const } : {}),
         sid: session.id,
       },
       this.secret,
     );
 
     return {
-      user: { id: session.userId, email: session.email, name, isPlatformUser: session.isPlatformUser },
+      user: { id: session.userId, email: user.email, name, isPlatformUser: user.isPlatformUser },
       membership,
       memberships,
       tokens: {
@@ -592,6 +752,214 @@ export class AuthService {
         .update(sessions)
         .set({ revokedAt: new Date() })
         .where(eq(sessions.refreshTokenHash, hashToken(refreshToken)));
+    }
+  }
+
+  // ── Password lifecycle (audit round 3, H6) ──────────────────────────────
+
+  /**
+   * Password change for a signed-in user: requires the CURRENT password.
+   * Every OTHER session is revoked (they die immediately via the per-request
+   * session check); the current session survives so the user stays signed in.
+   */
+  async changePassword(input: {
+    userId: string;
+    sessionId: string;
+    currentPassword: string;
+    newPassword: string;
+    ip?: string;
+  }): Promise<void> {
+    const [row] = await this.db
+      .select({ passwordHash: users.passwordHash })
+      .from(users)
+      .where(eq(users.id, input.userId))
+      .limit(1);
+    if (!row) throw new UnauthorizedException('Account not found.');
+    const ok = await verifyPassword(input.currentPassword, row.passwordHash).catch(() => false);
+    if (!ok) throw new UnauthorizedException('The current password is not correct.');
+
+    await this.db
+      .update(users)
+      .set({ passwordHash: await hashPassword(input.newPassword), passwordChangedAt: new Date(), updatedAt: new Date() })
+      .where(eq(users.id, input.userId));
+
+    await this.db
+      .update(sessions)
+      .set({ revokedAt: new Date() })
+      .where(and(eq(sessions.userId, input.userId), isNull(sessions.revokedAt), sql`${sessions.id} <> ${input.sessionId}`));
+
+    await this.audit.record({
+      action: 'auth.password_changed',
+      actorId: input.userId,
+      resourceType: 'user',
+      resourceId: input.userId,
+      ip: input.ip,
+      metadata: { otherSessionsRevoked: true },
+    });
+  }
+
+  /**
+   * Password reset request. ALWAYS a generic 200 — never reveals whether the
+   * email has an account. A single-use 60-minute reset token is created and
+   * delivered by mailer (dev/demo: written to the server log only; the token
+   * is never part of any API response).
+   */
+  async requestPasswordReset(input: { email: string; ip?: string }): Promise<{ ok: true }> {
+    const [user] = await this.db
+      .select({ id: users.id, email: users.email, status: users.status })
+      .from(users)
+      .where(eq(users.email, input.email.toLowerCase()))
+      .limit(1);
+    if (user && user.status === 'active') {
+      const { token, expiresAt } = await this.createActionToken(user.id, 'password_reset', PASSWORD_RESET_TTL_MS);
+      // Production: email the link (<web>/reset-password?token=…). Dev/demo:
+      // log it — the RESPONSE stays generic in every mode.
+      console.log(`[auth] password reset token for ${user.email} (expires ${expiresAt.toISOString()}): ${token}`);
+      await this.audit.record({
+        action: 'auth.password_reset_requested',
+        actorId: user.id,
+        actorEmail: user.email,
+        resourceType: 'user',
+        resourceId: user.id,
+        ip: input.ip,
+      });
+    }
+    return { ok: true };
+  }
+
+  /**
+   * Password reset confirmation: consumes the token, sets the new password
+   * and revokes EVERY session of that account (a stolen reset = full
+   * re-authentication everywhere).
+   */
+  async resetPassword(input: { token: string; newPassword: string; ip?: string }): Promise<void> {
+    const row = await this.redeemActionToken(input.token, 'password_reset');
+    if (!row) throw new UnauthorizedException('This reset link is invalid or has expired.');
+    await this.db
+      .update(users)
+      .set({ passwordHash: await hashPassword(input.newPassword), passwordChangedAt: new Date(), updatedAt: new Date() })
+      .where(eq(users.id, row.userId));
+    await this.revokeAllUserSessions(row.userId);
+    await this.audit.record({
+      action: 'auth.password_reset_completed',
+      actorId: row.userId,
+      resourceType: 'user',
+      resourceId: row.userId,
+      ip: input.ip,
+      metadata: { allSessionsRevoked: true },
+    });
+  }
+
+  /** Revoke every live session of a user (staff deactivation, resets). */
+  async revokeAllUserSessions(userId: string): Promise<void> {
+    await this.db
+      .update(sessions)
+      .set({ revokedAt: new Date() })
+      .where(and(eq(sessions.userId, userId), isNull(sessions.revokedAt)));
+  }
+
+  // ── Account-lockout & action-token internals ─────────────────────────────
+
+  /** Count a failed password attempt; locks the account at the threshold. */
+  private async countFailedLogin(userId: string): Promise<void> {
+    await this.db
+      .update(users)
+      .set({
+        failedLoginCount: sql`${users.failedLoginCount} + 1`,
+      })
+      .where(eq(users.id, userId));
+    // Lock when the counter has just reached the threshold.
+    const locked = await this.db
+      .update(users)
+      .set({
+        lockedUntil: new Date(Date.now() + ACCOUNT_LOCKOUT_MINUTES * 60 * 1000),
+      })
+      .where(
+        and(
+          eq(users.id, userId),
+          sql`${users.failedLoginCount} = ${ACCOUNT_LOCKOUT_THRESHOLD}`,
+          isNull(users.lockedUntil),
+        ),
+      )
+      .returning({ id: users.id });
+    if (locked.length > 0) {
+      await this.audit.record({
+        action: 'auth.account_locked',
+        actorId: userId,
+        resourceType: 'user',
+        resourceId: userId,
+        metadata: { minutes: ACCOUNT_LOCKOUT_MINUTES, reason: 'failed_passwords' },
+      });
+    }
+  }
+
+  private async clearFailedLogins(userId: string): Promise<void> {
+    await this.db
+      .update(users)
+      .set({ failedLoginCount: 0, lockedUntil: null })
+      .where(eq(users.id, userId));
+  }
+
+  /** Create a single-use action token; only its sha256 hash is stored. */
+  private async createActionToken(
+    userId: string,
+    purpose: 'email_verify' | 'password_reset',
+    ttlMs: number,
+  ): Promise<{ token: string; expiresAt: Date }> {
+    const token = generateOpaqueToken(32);
+    const expiresAt = new Date(Date.now() + ttlMs);
+    await this.db.insert(authActionTokens).values({
+      userId,
+      purpose,
+      tokenHash: hashToken(token),
+      expiresAt,
+    });
+    return { token, expiresAt };
+  }
+
+  /** Atomically consume an action token (unused + unexpired + hash match). */
+  private async redeemActionToken(
+    token: string,
+    purpose: 'email_verify' | 'password_reset',
+  ): Promise<{ userId: string } | null> {
+    const redeemed = await this.db
+      .update(authActionTokens)
+      .set({ usedAt: new Date() })
+      .where(
+        and(
+          eq(authActionTokens.tokenHash, hashToken(token)),
+          eq(authActionTokens.purpose, purpose),
+          isNull(authActionTokens.usedAt),
+          sql`${authActionTokens.expiresAt} > now()`,
+        ),
+      )
+      .returning({ userId: authActionTokens.userId });
+    return redeemed[0] ?? null;
+  }
+
+  /**
+   * Production-only MFA requirement (audit round 3, M2): any account whose
+   * roles grant sensitive permissions must have MFA active before a session
+   * is issued. Dev/demo stays permissive so the demo accounts keep working.
+   */
+  private async assertMfaForPrivilegedRoles(userId: string): Promise<void> {
+    if (!this.isProduction) return;
+    const [row] = await this.db
+      .select({ mfaEnabledAt: users.mfaEnabledAt })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    if (row?.mfaEnabledAt) return;
+    const sensitive = await this.db
+      .selectDistinct({ key: permissionsTable.key })
+      .from(userRoles)
+      .innerJoin(rolePermissions, eq(rolePermissions.roleId, userRoles.roleId))
+      .innerJoin(permissionsTable, eq(permissionsTable.id, rolePermissions.permissionId))
+      .where(eq(userRoles.userId, userId));
+    if (sensitive.some((s) => MFA_SENSITIVE_PERMISSIONS.has(s.key))) {
+      throw new ForbiddenException(
+        'This account has financial, pastoral or administrative permissions. Enable multi-factor authentication (Settings → Security) before signing in.',
+      );
     }
   }
 

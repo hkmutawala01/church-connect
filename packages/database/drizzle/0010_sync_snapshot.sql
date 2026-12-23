@@ -1,0 +1,6 @@
+-- Audit round 3, M5: schema-snapshot synchronisation. The hand-written
+-- migrations 0003–0009 were added without regenerating drizzle-kit's
+-- meta snapshots, which stopped at 0002 — the next generated migration
+-- would have diffed against a stale schema and been wrong. This custom
+-- (intentionally empty) migration carries the regenerated full-schema
+-- snapshot so `drizzle-kit generate` diffs against reality again.

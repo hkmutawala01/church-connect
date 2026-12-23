@@ -30,6 +30,12 @@ export function LoginForm() {
   const [code, setCode] = useState('');
 
   useEffect(() => {
+    if (params.get('verify') === '1') {
+      setError('Check your email — use the verification link, then sign in.');
+    }
+  }, [params]);
+
+  useEffect(() => {
     api.public
       .tenants()
       .then(() => fetch('/api/v1/dev/demo-accounts'))

@@ -17,6 +17,10 @@ ENV NODE_ENV=production
 RUN corepack enable && addgroup -S app && adduser -S app -G app
 COPY --from=build /app/pnpm-workspace.yaml /app/package.json ./
 COPY --from=build /app/node_modules ./node_modules
+# apps/api/node_modules holds the pnpm symlinks that resolve THIS package's
+# dependencies (cookie-parser, nestjs, …) into the root .pnpm store — without
+# it the container crashes at startup with 'Cannot find module' (audit C3).
+COPY --from=build /app/apps/api/node_modules ./apps/api/node_modules
 COPY --from=build /app/packages ./packages
 COPY --from=build /app/apps/api/package.json ./apps/api/
 COPY --from=build /app/apps/api/dist ./apps/api/dist

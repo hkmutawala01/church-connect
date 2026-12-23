@@ -24,14 +24,22 @@ export function RegisterForm() {
     setError(null);
     setBusy(true);
     try {
-      await api.auth.register({
+      const result = await api.auth.register({
         email: form.email,
         password: form.password,
         firstName: form.firstName,
         lastName: form.lastName,
         ...(form.phone ? { phone: form.phone } : {}),
       });
-      router.push('/login?registered=1');
+      // Audit round 3, H6: accounts start unverified. Dev/demo returns the
+      // token directly (no mailer) — verify now and land on sign-in.
+      // Production delivers the link by email.
+      if (result.verification?.token) {
+        await api.auth.verifyEmail(result.verification.token);
+        router.push('/login?registered=1');
+      } else {
+        router.push('/login?verify=1');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Registration failed.');
     } finally {

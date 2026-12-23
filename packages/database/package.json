@@ -5,7 +5,7 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {
-    "build": "tsc -b",
+    "build": "tsc -b && tsc -p tsconfig.scripts.json",
     "watch": "tsc -b --watch --preserveWatchOutput",
     "typecheck": "tsc -b",
     "test": "vitest run",
@@ -14,7 +14,8 @@
     "generate": "drizzle-kit generate",
     "migrate": "tsx scripts/migrate.ts",
     "seed": "tsx scripts/seed.ts",
-    "reset": "tsx scripts/reset.ts"
+    "reset": "tsx scripts/reset.ts",
+    "db:verify-fresh": "tsx scripts/verify-fresh-install.ts"
   },
   "dependencies": {
     "@church-connect/auth": "workspace:*",

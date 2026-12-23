@@ -11,6 +11,7 @@ import {
   boolean,
   date,
   index,
+  integer,
   pgTable,
   primaryKey,
   text,
@@ -41,6 +42,19 @@ export const users = pgTable('users', {
   isPlatformUser: boolean('is_platform_user').notNull().default(false),
   /** Marks seeded demonstration accounts (dev/demo only). */
   isDemo: boolean('is_demo').notNull().default(false),
+  /**
+   * Audit round 3, H6: per-ACCOUNT login lockout (complements the per-IP
+   * rate limit). Five consecutive failures lock the account for 15 minutes.
+   */
+  failedLoginCount: integer('failed_login_count').notNull().default(0),
+  lockedUntil: timestamp('locked_until', { withTimezone: true }),
+  /** Audit round 3, H6: when the current password was set (rotation policy). */
+  passwordChangedAt: timestamp('password_changed_at', { withTimezone: true }),
+  /**
+   * Audit round 3, M2: last accepted TOTP timestep — a code from the same
+   * (or older) 30-second window is a replay and is rejected.
+   */
+  totpLastStep: text('totp_last_step'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
@@ -70,6 +84,12 @@ export const sessions = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     refreshTokenHash: text('refresh_token_hash').notNull().unique(),
+    /**
+     * Audit round 3, M1: the hash of the PREVIOUS refresh token. Rotation
+     * stores the superseded hash here, so a replayed old token identifies
+     * its session — which is then revoked entirely (token theft response).
+     */
+    prevRefreshTokenHash: text('prev_refresh_token_hash'),
     tenantId: uuid('tenant_id').references(() => tenants.id, { onDelete: 'set null' }),
     userAgent: text('user_agent'),
     ip: text('ip'),
@@ -79,6 +99,29 @@ export const sessions = pgTable(
     lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
   },
   (t) => [index('sessions_user_idx').on(t.userId)],
+);
+
+/**
+ * Single-use action tokens for email verification and password resets
+ * (audit round 3, H6); only sha256 hashes are stored. Global identity
+ * infrastructure (like `sessions`) — no RLS, filtered at the application
+ * layer, reachable only by exact token-hash lookup.
+ */
+export const authActionTokens = pgTable(
+  'auth_action_tokens',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    /** email_verify | password_reset | invite (invite rows keep their own token). */
+    purpose: text('purpose').notNull(),
+    tokenHash: text('token_hash').notNull().unique(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    usedAt: timestamp('used_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('auth_action_tokens_user_idx').on(t.userId)],
 );
 
 /**

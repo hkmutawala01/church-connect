@@ -26,7 +26,7 @@ Legend: **Implemented** (works end-to-end) · **Partial** (core path works, gaps
 | NestJS API core (guards, error filter, OpenAPI) | Implemented | `apps/api` |
 | Seeds: 2 tenants (HKM Ministries + Living Word Chapel) | Implemented | `packages/database/src/seed` |
 | Cross-tenant isolation tests | Implemented | `packages/database/test/isolation.test.ts` |
-| MFA | Planned | Session architecture supports it; not yet enforced |
+| MFA (TOTP + backup codes + lockout) | Implemented | `auth-mfa.test.ts` (7 checks); required for privileged roles in production |
 | Phone-number login | Planned | Email login implemented |
 
 ## Phase 2 — Web foundation
@@ -100,7 +100,7 @@ Legend: **Implemented** (works end-to-end) · **Partial** (core path works, gaps
 | Offline cache (SQLite, public content only) | Implemented | Announcements/events/sermons; never personal data |
 | Data-subject requests (account deletion / export / correction) | Implemented | `data_subject_requests` table + RLS 0008 + `/me/data-requests` |
 | Sermon streaming in-app (expo-av) | Implemented | Only published sermons publicly streamable |
-| Push notifications | Planned | Device-token schema ready; push relay pending (release phase) |
+| Push notifications | Implemented | Expo relay with injectable stub; live delivery needs `EXPO_PUSH_ACCESS_TOKEN` |
 | Offline attendance capture | Planned | Requires authorized-team flow |
 
 ### Phase 8 (commit "Phase 8") — SaaS commercial platform
@@ -144,11 +144,9 @@ Legend: **Implemented** (works end-to-end) · **Partial** (core path works, gaps
 | Item | Status |
 | --- | --- |
 | Public church self-registration & verification workflow | Planned |
-| Subscription invoices & payment records | Planned |
-| Push notification relay | Planned (device-token schema ready) |
-| MFA (TOTP) | Planned |
 | Phone-number login | Planned |
-| Email / SMS channel adapters | Planned |
+| Email / SMS channel adapters (SMTP mailer for verification/reset links) | Planned — dev/test surfaces tokens in responses/logs, production requires an adapter |
+| Live push delivery | Pending `EXPO_PUSH_ACCESS_TOKEN` (relay implemented + integration-tested) |
 
 ## Controlled documents in this pack
 
@@ -169,11 +167,51 @@ Legend: **Implemented** (works end-to-end) · **Partial** (core path works, gaps
 | Independent security review | Pending |
 | Approved accounting & reconciliation procedures | Partial (ledger enforces balancing; procedures are tenant governance) |
 | Live payment gateway credentials & callback testing | Pending configuration (simulated provider in development) |
-| Backup + restore drill | Pending |
+| Backup + restore drill | Implemented & PASSED | Restores verified (RLS intact, ledger balanced); OFF-SITE copy is the operator step still open |
 | Church governance sign-off (roles, financial authority) | Pending |
 
 
-## R2c + R3 status (latest)
+## Audit round 3 remediation (latest)
+
+**Shipped and tested (106 API checks green, 16 new):**
+- Fresh-install migrations: the runtime role is bootstrapped BEFORE the
+  schema (empty-database `pnpm db:migrate` verified against a throwaway
+  cluster) with its password sourced from the deployment's DATABASE_URL.
+- Production images: API runtime carries its dependency graph (booted and
+  health-checked from the exact image layout); web image builds with a
+  real `public/` and bakes the API proxy via `API_INTERNAL_URL` build arg.
+- Ingress routes the API host (M-Pesa callbacks, mobile apps) with TLS;
+  sermon media lives on a shared RWX PersistentVolumeClaim.
+- Staff management (C8): invite (hashed single-use tokens) → accept → role
+  assignment → suspend → reactivate → deactivate, all permission-gated and
+  audit-logged; suspended/deactivated staff lose access immediately.
+- Automation rules PATCH/DELETE permission-gated (settings:write).
+- Sermon audio gate: MIME + extension + size + magic-byte checks; public
+  streaming forced to sniffed audio with nosniff + CSP sandbox (HTML
+  uploads rejected, legacy non-audio served as downloads).
+- Ledger immutability at the DATABASE level: DELETE revoked from the
+  application role, triggers freeze posted rows (draft→posted and
+  posted→reversed transitions only).
+- Per-request session checks: logout, refresh replay, suspension and
+  password changes kill access tokens immediately.
+- X-Forwarded-For trusted ONLY from TRUSTED_PROXIES (default: off).
+- Account security: email verification on registration, account lockout
+  (5 failures / 15 min), password change + reset with global session
+  revocation, uniform anti-enumeration responses.
+- TOTP replay prevention; scrypt N=2^17; privileged roles require MFA in
+  production.
+- Atomic refresh rotation with replay detection (session revoked).
+- Request-body validation on all previously-raw finance/care/events/
+  visitor/discipleship routes.
+- Prometheus `/v1/metrics` exposition matching the shipped alert rules
+  (previously the rules referenced metrics that were never emitted).
+- Backups are AES-256-GCM encrypted + nightly Kubernetes CronJob with
+  14-day retention (off-site copy documented as the operator step).
+- `/docs` (Swagger) disabled in production unless `ENABLE_SWAGGER=true`.
+- Onboarding script generates one-time random owner passwords; the demo
+  app refuses to run in production without a real SESSION_SECRET.
+
+## R2c + R3 status (previous)
 
 **Shipped and tested (59 API tests green):**
 - TOTP MFA (RFC 6238, encrypted secrets, backup codes, brute-force lockout) on web + mobile + API.

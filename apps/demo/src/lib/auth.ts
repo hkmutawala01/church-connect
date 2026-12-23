@@ -2,9 +2,25 @@ import { createHmac, timingSafeEqual, scryptSync } from "node:crypto";
 import { cookies } from "next/headers";
 import { getDB, type Role, type User, type Tenant } from "./db";
 
-const SECRET = process.env.SESSION_SECRET || "cc_dev_secret_change_in_production";
 export const SESSION_COOKIE = "cc_session";
 const SESSION_TTL_SECONDS = 7 * 24 * 3600;
+
+/**
+ * Session signing secret (audit round 3, H7): NO fallback in production.
+ * With the old constant fallback, deploying the demo app without
+ * SESSION_SECRET meant anyone could forge its session cookies. Dev keeps
+ * the fixed dev secret.
+ */
+function sessionSecret(): string {
+  const s = process.env.SESSION_SECRET;
+  if (s && s.length >= 32) return s;
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "SESSION_SECRET must be set (>= 32 characters) in production — refusing to sign sessions with a known default secret.",
+    );
+  }
+  return "cc_dev_secret_change_in_production";
+}
 
 export interface SessionUser {
   id: number;
@@ -39,14 +55,14 @@ function b64url(input: Buffer | string): string {
 
 export function signSessionToken(userId: number): string {
   const payload = b64url(JSON.stringify({ uid: userId, exp: Date.now() + SESSION_TTL_SECONDS * 1000 }));
-  const sig = createHmac("sha256", SECRET).update(payload).digest("base64url");
+  const sig = createHmac("sha256", sessionSecret()).update(payload).digest("base64url");
   return `${payload}.${sig}`;
 }
 
 export function verifySessionToken(token: string): number | null {
   const [payload, sig] = token.split(".");
   if (!payload || !sig) return null;
-  const expected = createHmac("sha256", SECRET).update(payload).digest("base64url");
+  const expected = createHmac("sha256", sessionSecret()).update(payload).digest("base64url");
   const a = Buffer.from(sig);
   const b = Buffer.from(expected);
   if (a.length !== b.length || !timingSafeEqual(a, b)) return null;

@@ -179,7 +179,7 @@ export async function runSeed(db: Db): Promise<SeedResult> {
     },
   ]);
 
-  await db.insert(tenantSettings).values([
+  await db.insert(tenantSettings).values(([
     {
       tenantId: hkm.id,
       settings: {
@@ -239,7 +239,7 @@ export async function runSeed(db: Db): Promise<SeedResult> {
         address: 'Westlands, Nairobi, Kenya',
       },
     },
-  ]);
+  ] as never));
 
   // Backdated subscription starts so the platform revenue trend has real
   // history to chart (HKM on Professional since ~11 months ago, LWC trial

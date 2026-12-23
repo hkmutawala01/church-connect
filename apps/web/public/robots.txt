@@ -1,0 +1,7 @@
+# Church Connect — public website robots.
+# Tenant portals live under authenticated routes; crawlers get the public site.
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /login
+Disallow: /api/

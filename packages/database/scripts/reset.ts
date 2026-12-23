@@ -24,7 +24,7 @@ async function main() {
   await admin.end();
   console.log(`Database "${dbName}" recreated.`);
 
-  await applyMigrations(config.databaseOwnerUrl);
+  await applyMigrations(config.databaseOwnerUrl, config.DATABASE_URL);
   const { runSeed } = await import('./seed');
   const { createPool, createDb } = await import('../src/client');
   const pool = createPool(config.databaseOwnerUrl, 1);

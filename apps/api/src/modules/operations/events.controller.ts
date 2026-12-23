@@ -8,6 +8,11 @@ import type { TenantRequestContext } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
 import { EventsService } from './events.service';
 
+// Audit round 3, M4: previously-raw registration bodies are schema-validated.
+const registrationSchema = z.object({
+  memberId: uuidSchema,
+});
+
 @ApiTags('events')
 @Controller('events')
 export class EventsController {
@@ -52,7 +57,7 @@ export class EventsController {
   async register(
     @CurrentContext() ctx: TenantRequestContext,
     @Param('id') id: string,
-    @Body() body: { memberId: string },
+    @Body(new ZodValidationPipe(registrationSchema)) body: { memberId: string },
   ) {
     return this.eventsService.register(ctx.tenantId!, ctx.userId, id, body.memberId);
   }
@@ -62,7 +67,7 @@ export class EventsController {
   async cancel(
     @CurrentContext() ctx: TenantRequestContext,
     @Param('id') id: string,
-    @Body() body: { memberId: string },
+    @Body(new ZodValidationPipe(registrationSchema)) body: { memberId: string },
   ) {
     return this.eventsService.cancelRegistration(ctx.tenantId!, ctx.userId, id, body.memberId);
   }

@@ -84,6 +84,15 @@ How the platform protects church, member and financial data.
   defaults or a live-payment configuration missing the required Safaricom
   callback restrictions (`loadAppConfig` enforces this).
 
+- Audit round 3 hardening: staff lifecycle flows with hashed single-use
+  invitation tokens; per-request session checks (logout/suspension/password
+  change kill access instantly); XFF trusted only from TRUSTED_PROXIES;
+  account lockout, email verification and anti-enumeration password reset;
+  TOTP replay prevention; scrypt N=2^17; database-enforced ledger
+  immutability; sermon uploads restricted to sniffed audio and streamed
+  with nosniff + CSP sandbox; request-body validation on all routes;
+  encrypted backups; Swagger off in production.
+
 ## Known gaps (tracked in the register)
 
 - Independent penetration test: release gate, not yet performed.

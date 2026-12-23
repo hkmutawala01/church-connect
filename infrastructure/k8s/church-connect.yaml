@@ -63,6 +63,31 @@ data:
   RATE_LIMIT_FAIL_MODE: "closed"
   # Lifetime (hours) of the one-time child pickup code issued at check-in.
   CHILD_PICKUP_CODE_TTL_HOURS: "14"
+  # Client-IP resolution: X-Forwarded-For is ONLY trusted from these proxy
+  # CIDRs (the ingress controller's pod network). Outside them the API uses
+  # the socket address, so spoofing XFF cannot bypass rate limits or the
+  # Safaricom IP allowlist (audit H5). Adjust to your ingress CIDR.
+  TRUSTED_PROXIES: "10.0.0.0/8"
+  # Shared sermon/media storage (audit C7): mounted by every API replica.
+  STORAGE_DIR: "/data/storage"
+---
+# Shared media storage (audit C7): sermon audio and other uploads live on a
+# shared volume mounted by EVERY API replica — pod-local disks would lose
+# files on restart and hide them from the other replica.
+# ReadWriteMany requires a multi-attach-capable storage class (NFS, EFS,
+# CephFS, Azure Files). If your cluster only offers ReadWriteOnce, run ONE
+# API replica on this PVC, or move STORAGE_DIR to object storage (S3+minio)
+# — see OPERATIONS.md. Size for sermon audio (~1 hour ≈ 60 MB) × retention.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sermon-storage
+  namespace: church-connect
+spec:
+  accessModes: ["ReadWriteMany"]
+  resources:
+    requests:
+      storage: 20Gi
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -80,6 +105,9 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
+      volumes:
+        - name: sermon-storage
+          persistentVolumeClaim: { claimName: sermon-storage }
       containers:
         - name: api
           # Immutable release tag — rollouts and rollbacks are explicit and
@@ -90,6 +118,9 @@ spec:
           envFrom:
             - configMapRef: { name: church-connect-config }
             - secretRef: { name: church-connect-secrets }
+          volumeMounts:
+            - name: sermon-storage
+              mountPath: /data/storage
           resources:
             requests: { cpu: 100m, memory: 256Mi }
             limits: { cpu: "1", memory: 512Mi }
@@ -169,6 +200,13 @@ spec:
 # TLS terminates at the ingress (HSTS + full CSP are set there; the API also
 # sets baseline headers itself). Each church's custom domain maps to the web
 # service via tenant_domains.
+#
+# The API host (audit C6) is a SEPARATE rule: Safaricom M-Pesa callbacks and
+# the mobile app need a public API origin (MPESA_CALLBACK_BASE_URL points
+# here). The proxy MUST overwrite X-Forwarded-For (nginx default for
+# ingress-nginx) — the API only trusts that header from the TRUSTED_PROXIES
+# CIDRs, and the Safaricom allowlist resolves against the value the ingress
+# writes, not what a client sends.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -176,7 +214,13 @@ metadata:
   namespace: church-connect
   annotations:
     nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    # Restrict the M-Pesa callback paths to Safaricom's published ranges at
+    # the edge too (outermost layer — the API allowlist is the inner one).
+    nginx.ingress.kubernetes.io/whitelist-source-range: "196.201.214.0/24, 41.90.0.1"
 spec:
+  tls:
+    - hosts: [app.churchconnect.example, api.churchconnect.example]
+      secretName: church-connect-tls
   rules:
     - host: app.churchconnect.example
       http:
@@ -184,3 +228,73 @@ spec:
           - path: /
             pathType: Prefix
             backend: { service: { name: web, port: { number: 3000 } } }
+    - host: api.churchconnect.example
+      http:
+        paths:
+          - path: /v1
+            pathType: Prefix
+            backend: { service: { name: api, port: { number: 4000 } } }
+          # Redirect the API root to the web app (humans, health checks).
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: web, port: { number: 3000 } } }
+---
+# Scheduled encrypted backups (audit round 3, M7): nightly 02:00 backup to a
+# dedicated PVC, 14-day local retention, AES-256-GCM sealed with the
+# deployment's ENCRYPTION_KEY. OFF-SITE copy (S3 sync / velero / rotated
+# disks) is the operator step that actually protects against site loss —
+# see OPERATIONS.md § backup.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: backup-storage
+  namespace: church-connect
+spec:
+  accessModes: ["ReadWriteMany"]
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: database-backup
+  namespace: church-connect
+spec:
+  schedule: "0 2 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels: { app: backup }
+        spec:
+          restartPolicy: Never
+          volumes:
+            - name: backup-storage
+              persistentVolumeClaim: { claimName: backup-storage }
+          containers:
+            - name: backup
+              image: ghcr.io/hkmutawala01/church-connect-api:0.2.0
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  set -e
+                  STAMP=$(date -u +%Y%m%d-%H%M)
+                  OUT=/backups/church-connect-$STAMP.enc
+                  node packages/database/dist-scripts/scripts/backup.js "$OUT"
+                  # 14-day retention
+                  find /backups -name 'church-connect-*.enc' -mtime +14 -delete
+                  ls -lh /backups | tail -5
+              envFrom:
+                - secretRef: { name: church-connect-secrets }
+              volumeMounts:
+                - name: backup-storage
+                  mountPath: /backups
+              resources:
+                requests: { cpu: 100m, memory: 256Mi }
+                limits: { cpu: "1", memory: 1Gi }

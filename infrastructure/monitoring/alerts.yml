@@ -1,5 +1,11 @@
 # Alert rules — Church Connect production.
 # Paging thresholds follow the operations runbook (docs/production/OPERATIONS.md).
+#
+# Audit round 3, M6: every expression below matches a metric the API
+# actually exposes (GET /v1/metrics) or a job that is actually scraped.
+# The API emits http_requests_total with status="2xx|3xx|4xx|5xx" (class
+# labels, not numeric codes), church_connect_jobs_queued and
+# church_connect_rate_limit_degraded.
 groups:
   - name: church-connect
     rules:
@@ -12,7 +18,7 @@ groups:
           description: "The API has been unreachable for 2 minutes. Consult the runbook: restore service first, then investigate pods."
 
       - alert: ApiHighErrorRate
-        expr: rate(http_requests_total{status=~"5.."}[5m]) / rate(http_requests_total[5m]) > 0.02
+        expr: rate(http_requests_total{status="5xx"}[5m]) / rate(http_requests_total[5m]) > 0.02
         for: 10m
         labels: { severity: warning }
         annotations:
@@ -27,10 +33,28 @@ groups:
           summary: "Background job backlog"
           description: "More than 100 jobs queued for 15 minutes — the worker may be stuck; notifications are delayed."
 
+      - alert: RateLimitStoreDegraded
+        expr: church_connect_rate_limit_degraded > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Rate-limit store degraded"
+          description: "The shared PostgreSQL counter store has been failing for 5 minutes. Protected endpoints are failing closed (login 429, Safaricom callbacks 503). Treat as an incident: see OPERATIONS.md."
+
+      - alert: PostgresExporterDown
+        expr: up{job="postgresql"} == 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "PostgreSQL exporter is down"
+          description: "Database metrics are not being collected — the database itself may still be up (check the API health endpoint)."
+
       - alert: PostgresDiskFilling
-        expr: pg_database_size_bytes / pg_total_relation_size > 0.85
+        # 85% of the default 20Gi database volume — tune the threshold to
+        # your actual PVC size (postgres_exporter emits pg_database_size_bytes).
+        expr: pg_database_size_bytes > 17.1e9
         for: 30m
         labels: { severity: warning }
         annotations:
-          summary: "PostgreSQL storage above 85%"
+          summary: "PostgreSQL storage above 85% of the default volume"
           description: "Freeze new media uploads if needed and extend the volume (see runbook)."

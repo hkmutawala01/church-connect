@@ -43,13 +43,11 @@ CREATE OR REPLACE FUNCTION app_is_public() RETURNS boolean
 $$;
 
 -- ── 1. Runtime role ────────────────────────────────────────────────────────
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'church_app') THEN
-    CREATE ROLE church_app LOGIN PASSWORD 'church_app';
-  END IF;
-END $$;
-
+-- The church_app role (and its password, taken from the deployment's
+-- DATABASE_URL secret) is created by the bootstrap in scripts/migrate.ts
+-- BEFORE the schema migrations run — the drizzle migrations already GRANT
+-- to church_app, so the role must exist first (audit round 3, C1+C2). The
+-- grants below remain here so a fresh install's policy pass is complete.
 GRANT USAGE ON SCHEMA public TO church_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO church_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public

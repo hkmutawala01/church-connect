@@ -9,6 +9,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
+import { Pool } from 'pg';
 import { bootApp, loginAs, authed, testTenants } from './harness';
 
 let app: INestApplication;
@@ -70,7 +71,7 @@ describe('authentication', () => {
     expect(replay.status).toBe(401);
   });
 
-  it('rate-limits repeated login failures per IP (429)', async () => {
+  it('rate-limits repeated login failures per IP (429) or per ACCOUNT (429)', async () => {
     const ip = '10.99.99.99';
     let sawLimit = false;
     for (let i = 0; i < 11; i += 1) {
@@ -85,6 +86,16 @@ describe('authentication', () => {
       expect(res.status).toBe(401);
     }
     expect(sawLimit).toBe(true);
+    // The per-ACCOUNT lockout (audit round 3, H6) may have engaged on the
+    // shared demo admin — reset it so later suites can sign in.
+    const pool = new Pool({ connectionString: process.env.DATABASE_OWNER_URL, max: 1 });
+    try {
+      await pool.query(
+        "UPDATE users SET failed_login_count = 0, locked_until = NULL WHERE email = 'admin@hkm.example'",
+      );
+    } finally {
+      await pool.end();
+    }
   });
 });
 

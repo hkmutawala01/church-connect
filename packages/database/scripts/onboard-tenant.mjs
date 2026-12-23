@@ -25,7 +25,13 @@ async function hashPassword(password) {
 const DB_OWNER_URL =
   process.env.DATABASE_OWNER_URL ?? 'postgres://postgres:postgres@127.0.0.1:5160/church_connect';
 const TEMPLATE_SLUG = process.env.TEMPLATE_TENANT_SLUG ?? 'hkm-ministries';
-const PASSWORD = process.env.OWNER_PASSWORD ?? 'Demo!1234';
+// Audit round 3, H7: NO default password. Without OWNER_PASSWORD a strong
+// one-time password is generated, printed ONCE and must be changed at first
+// sign-in — a new church owner never starts on a password everyone knows.
+const PASSWORD =
+  process.env.OWNER_PASSWORD ??
+  `Cc-${randomBytes(9).toString('base64url')}!${Date.now().toString(36)}`;
+const PASSWORD_WAS_GENERATED = !process.env.OWNER_PASSWORD;
 
 async function main() {
   const [name, slug, ownerEmail, ownerFirst, ownerLast] = process.argv.slice(2);
@@ -106,6 +112,14 @@ async function main() {
     );
 
     console.log(tenantId);
+    if (PASSWORD_WAS_GENERATED) {
+      console.error('');
+      console.error('──────────────────────────────────────────────────────────────');
+      console.error(' ONE-TIME OWNER PASSWORD (not stored — copy it NOW):');
+      console.error(`   ${PASSWORD}`);
+      console.error(' The owner must change it at first sign-in.');
+      console.error('──────────────────────────────────────────────────────────────');
+    }
   } finally {
     await pool.end();
   }

@@ -18,6 +18,7 @@ import { AnalyticsModule } from './modules/analytics/analytics.module';
 import { AutomationsModule } from './modules/automations/automations.module';
 import { InsightsModule } from './modules/insights/insights.module';
 import { DigitalModule } from './modules/digital/digital.module';
+import { StaffModule } from './modules/staff/staff.module';
 
 @Module({
   imports: [
@@ -36,6 +37,7 @@ import { DigitalModule } from './modules/digital/digital.module';
     DigitalModule,
     AutomationsModule,
     InsightsModule,
+    StaffModule,
   ],
   providers: [
     // Execution order: authenticate → resolve scope (tenant/platform) →

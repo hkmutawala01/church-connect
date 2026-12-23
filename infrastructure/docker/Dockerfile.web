@@ -1,9 +1,19 @@
 # Church Connect web — production image (multi-stage, non-root).
 # Build from the repository root:
-#   podman build -f infrastructure/docker/Dockerfile.web -t church-connect-web .
+#   podman build -f infrastructure/docker/Dockerfile.web \
+#     --build-arg API_INTERNAL_URL=http://api.church-connect.svc.cluster.local:4000/v1 \
+#     -t church-connect-web .
+#
+# API_INTERNAL_URL must be passed as a BUILD ARG (audit C5): Next.js
+# serialises /api/v1 rewrites into .next/routes-manifest.json at build time,
+# so a runtime env change does NOT re-point the proxy — the default would
+# leave the built app calling 127.0.0.1:4000. Runtime SSR fetches read the
+# same variable at server boot, so pass it in BOTH forms.
 
 FROM node:22-alpine AS build
 WORKDIR /app
+ARG API_INTERNAL_URL=http://127.0.0.1:4000/v1
+ENV API_INTERNAL_URL=$API_INTERNAL_URL
 RUN corepack enable
 COPY pnpm-workspace.yaml package.json pnpm-lock.yaml tsconfig.base.json ./
 COPY packages ./packages
@@ -14,14 +24,16 @@ RUN pnpm install --frozen-lockfile --filter @church-connect/web... \
 
 FROM node:22-alpine AS runtime
 WORKDIR /app
-ENV NODE_ENV=production NODE_PORT=3000 HOSTNAME=0.0.0.0
+ARG API_INTERNAL_URL=http://127.0.0.1:4000/v1
+ENV NODE_ENV=production NODE_PORT=3000 HOSTNAME=0.0.0.0 API_INTERNAL_URL=$API_INTERNAL_URL
 RUN corepack enable && addgroup -S app && adduser -S app -G app
 COPY --from=build /app/pnpm-workspace.yaml /app/package.json ./
 COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/apps/web/node_modules ./apps/web/node_modules
 COPY --from=build /app/packages ./packages
 COPY --from=build /app/apps/web/package.json ./apps/web/
 COPY --from=build /app/apps/web/.next ./apps/web/.next
-COPY --from=build /app/apps/web/public ./apps/web/public 2>/dev/null || true
+COPY --from=build /app/apps/web/public ./apps/web/public
 USER app
 EXPOSE 3000
 CMD ["node", "apps/web/node_modules/next/dist/bin/next", "start"]

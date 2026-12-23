@@ -11,6 +11,7 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
+import { BadRequestException } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { z } from 'zod';
 import type { Response } from 'express';
@@ -20,7 +21,14 @@ import type { TenantRequestContext } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
 import { DigitalService } from './digital.service';
 import { JobService } from './job.service';
-import { readMediaFile, saveMediaFile } from './storage';
+import {
+  MAX_AUDIO_UPLOAD_BYTES,
+  assertValidAudioUpload,
+  looksLikeAudio,
+  normaliseAudioMime,
+  readMediaFile,
+  saveMediaFile,
+} from './storage';
 import {
   type Db,
   mediaAssets,
@@ -31,6 +39,17 @@ import {
 import { DB } from '../../common/tokens';
 import { Inject } from '@nestjs/common';
 import { and, eq } from 'drizzle-orm';
+
+// Audit round 3, M4: previously-raw discipleship bodies are validated.
+const discipleshipProgressSchema = z.object({
+  memberId: uuidSchema,
+  planId: uuidSchema,
+  dayNumber: z.number().int().min(1).max(366),
+});
+
+const discipleshipPlanSchema = z.object({
+  memberId: uuidSchema,
+});
 
 const sermonCreateSchema = z.object({
   title: z.string().trim().min(1).max(200),
@@ -88,16 +107,41 @@ export class SermonsController {
     return this.digitalService.publishSermon(ctx.tenantId!, ctx.userId, id);
   }
 
-  /** Audio upload (multipart) — tenant-prefixed storage key. */
+  /**
+   * Audio upload (multipart) — tenant-prefixed storage key.
+   *
+   * Audit round 3, H2: the file must BE audio, not just claim to be — MIME
+   * allowlist + extension allowlist + size cap + magic-byte content check.
+   * An HTML payload is rejected here, so it can never be published and
+   * served as text/html from the public stream route.
+   */
   @Post(':id/audio')
   @RequirePermissions('media:write')
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(
+    FileInterceptor('file', {
+      // Belt (multer) and braces (assertValidAudioUpload) on the size cap.
+      limits: { fileSize: MAX_AUDIO_UPLOAD_BYTES },
+    }),
+  )
   async uploadAudio(
     @CurrentContext() ctx: TenantRequestContext,
     @Param('id') sermonId: string,
     @UploadedFile() file: Express.Multer.File,
   ) {
-    const stored = saveMediaFile(ctx.tenantId!, file.originalname, file.buffer, file.mimetype);
+    if (!file) {
+      throw new BadRequestException('No file was uploaded (expected multipart field "file").');
+    }
+    try {
+      assertValidAudioUpload({ buffer: file.buffer, mimeType: file.mimetype, originalname: file.originalname });
+    } catch (err) {
+      throw new BadRequestException((err as Error).message);
+    }
+    const stored = saveMediaFile(
+      ctx.tenantId!,
+      file.originalname,
+      file.buffer,
+      normaliseAudioMime(file.mimetype),
+    );
     return runAsTenant(this.db, ctx.tenantId!, async (tx) => {
       const [asset] = await tx
         .insert(mediaAssets)
@@ -146,8 +190,20 @@ export class MediaController {
       return;
     }
     const buffer = readMediaFile(asset.storageKey);
-    res.setHeader('Content-Type', asset.mimeType ?? 'application/octet-stream');
+    // Audit round 3, H2: never serve stored client-claimed content types
+    // inline. Sniffed audio streams as audio with nosniff + sandbox; anything
+    // else (legacy non-audio assets) is forced to a download.
+    const isAudio = looksLikeAudio(buffer);
+    if (isAudio) {
+      res.setHeader('Content-Type', normaliseAudioMime(asset.mimeType));
+      res.setHeader('Content-Disposition', 'inline');
+    } else {
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Disposition', 'attachment');
+    }
     res.setHeader('Content-Length', buffer.length);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', 'sandbox');
     res.send(buffer);
   }
 }
@@ -167,7 +223,7 @@ export class DiscipleshipController {
   @RequirePermissions('discipleship:write')
   async markProgress(
     @CurrentContext() ctx: TenantRequestContext,
-    @Body() body: { memberId: string; planId: string; dayNumber: number },
+    @Body(new ZodValidationPipe(discipleshipProgressSchema)) body: { memberId: string; planId: string; dayNumber: number },
   ) {
     return this.digitalService.markReadingDay(ctx.tenantId!, ctx.userId, body);
   }
@@ -189,7 +245,7 @@ export class DiscipleshipController {
   async enroll(
     @CurrentContext() ctx: TenantRequestContext,
     @Param('id') id: string,
-    @Body() body: { memberId: string },
+    @Body(new ZodValidationPipe(discipleshipPlanSchema)) body: { memberId: string },
   ) {
     return this.digitalService.enroll(ctx.tenantId!, ctx.userId, id, body.memberId);
   }

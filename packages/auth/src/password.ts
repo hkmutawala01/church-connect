@@ -12,18 +12,23 @@ const scrypt = promisify(scryptCb) as (
  * Password hashing with scrypt (built into Node's crypto — no native addon).
  *
  * Stored format: `scrypt$N$r$p$<salt base64>$<hash base64>`
- * Parameters: N=16384, r=8, p=1 (OWASP-recommended), 32-byte random salt,
- * 64-byte derived key.
+ * Parameters: N=2^17 (131072), r=8, p=1 — the OWASP-recommended work
+ * factor for scrypt (audit round 3, M3; previously N=2^14). 32-byte random
+ * salt, 64-byte derived key. The parameters travel with every stored hash,
+ * so hashes created with the older N=16384 still verify; they are upgraded
+ * transparently on the next password set/change/reset.
  */
-const N = 16384;
+const N = 131072;
 const r = 8;
 const p = 1;
 const KEY_LEN = 64;
 const SALT_LEN = 32;
+/** 128·N·r = 128 MiB of memory at N=2^17 — allow headroom. */
+const MAXMEM = 256 * 1024 * 1024;
 
 export async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(SALT_LEN);
-  const key = await scrypt(password, salt, KEY_LEN, { N, r, p, maxmem: 64 * 1024 * 1024 });
+  const key = await scrypt(password, salt, KEY_LEN, { N, r, p, maxmem: MAXMEM });
   return `scrypt$${N}$${r}$${p}$${salt.toString('base64')}$${key.toString('base64')}`;
 }
 
@@ -37,7 +42,7 @@ export async function verifyPassword(password: string, stored: string): Promise<
     N: Number(nStr),
     r: Number(rStr),
     p: Number(pStr),
-    maxmem: 64 * 1024 * 1024,
+    maxmem: MAXMEM,
   });
   return derived.length === expected.length && timingSafeEqual(derived, expected);
 }

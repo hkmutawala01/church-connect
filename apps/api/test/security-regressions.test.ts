@@ -1,0 +1,610 @@
+/**
+ * Audit round 3 regression suite — the auditor's High findings as tests
+ * against the REAL application (real guards, real DB, real policies):
+ *
+ *   H1  a member cannot PATCH/DELETE automation rules
+ *   H2  sermon uploads must be audio (MIME + extension + size + content);
+ *       non-audio assets stream as forced downloads, never text/html
+ *   H3  the ledger is immutable at the DATABASE level (app role revoked,
+ *       owner blocked by trigger)
+ *   H4  logout ends access IMMEDIATELY (per-request session check)
+ *   H5  without trusted proxies, rotating X-Forwarded-For does NOT evade
+ *       the per-IP login limiter
+ *   H6  registration verification, account lockout, password change and
+ *       password reset (other sessions die)
+ *   C8  staff lifecycle: invite → accept → role change → suspend →
+ *       reactivate → deactivate
+ *   M1  refresh-token replay revokes the session
+ */
+import { beforeAll, afterAll, describe, expect, it, vi } from 'vitest';
+import request from 'supertest';
+import type { INestApplication } from '@nestjs/common';
+import { Pool } from 'pg';
+import { bootApp, authed, DEMO_PASSWORD, loginAs, testTenants, ownerPool } from './harness';
+
+const tenants = { get hkm() { return testTenants().hkm; } };
+
+/** Minimal real MP3 frame bytes (MPEG-1 Layer III sync header). */
+const FAKE_MP3 = Buffer.from([0xff, 0xfb, 0x90, 0x00, ...Buffer.alloc(512, 0x11)]);
+
+describe('H1: automation rules are privileged (no member edits)', () => {
+  let app: INestApplication;
+
+  beforeAll(async () => {
+    app = await bootApp();
+  });
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('a MEMBER cannot create, update or delete automation rules', async () => {
+    const admin = await loginAs(app, 'admin@hkm.example', tenants.hkm);
+    const created = await authed(app, admin).post('/v1/automations/rules', {
+      name: 'Audit H1 rule',
+      trigger: 'giving_lapsed',
+      title: 'Lapsed giver',
+      body: 'Please follow up.',
+    });
+    expect(created.status).toBe(201);
+    const ruleId = created.body.id as string;
+
+    const member = await loginAs(app, 'member@hkm.example', tenants.hkm);
+    const patch = await authed(app, member).patch(`/v1/automations/rules/${ruleId}`, {
+      title: 'Hijacked notification text',
+    });
+    expect(patch.status).toBe(403);
+
+    const del = await authed(app, member).delete(`/v1/automations/rules/${ruleId}`);
+    expect(del.status).toBe(403);
+
+    // The rule is untouched — the member never had write access.
+    const list = await authed(app, admin).get('/v1/automations/rules');
+    const rule = (list.body.items as { id: string; title: string }[]).find((r) => r.id === ruleId);
+    expect(rule?.title).toBe('Lapsed giver');
+  });
+});
+
+describe('H2: sermon uploads are audio-only', () => {
+  let app: INestApplication;
+  let sermonId: string;
+
+  beforeAll(async () => {
+    app = await bootApp();
+    const admin = await loginAs(app, 'admin@hkm.example', tenants.hkm);
+    const sermon = await authed(app, admin).post('/v1/sermons', {
+      title: 'Audit H2 sermon',
+      speaker: 'Pastor Test',
+      description: 'Content-type gate regression',
+    });
+    sermonId = sermon.body.id;
+  });
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('rejects an HTML file with a spoofed audio content type (content check)', async () => {
+    const admin = await loginAs(app, 'admin@hkm.example', tenants.hkm);
+    const html = Buffer.from('<!DOCTYPE html><script>alert("stored-xss")</script>');
+    const res = await request(app.getHttpServer())
+      .post(`/v1/sermons/${sermonId}/audio`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .field('file', html, { filename: 'evil.html', contentType: 'audio/mpeg' });
+    // Spoofed MIME + wrong extension + wrong magic bytes — all gates fail.
+    expect([400, 422]).toContain(res.status);
+    expect(JSON.stringify(res.body)).not.toContain('storageKey');
+  });
+
+  it('rejects a content-type lie even with the right extension', async () => {
+    const admin = await loginAs(app, 'admin@hkm.example', tenants.hkm);
+    const html = Buffer.from('<!DOCTYPE html><script>alert(1)</script>');
+    const res = await request(app.getHttpServer())
+      .post(`/v1/sermons/${sermonId}/audio`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .field('file', html, { filename: 'evil.mp3', contentType: 'audio/mpeg' });
+    expect([400, 422]).toContain(res.status);
+  });
+
+  it('accepts a genuine audio payload and stores a normalised audio type', async () => {
+    const admin = await loginAs(app, 'admin@hkm.example', tenants.hkm);
+    const res = await request(app.getHttpServer())
+      .post(`/v1/sermons/${sermonId}/audio`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .field('file', FAKE_MP3, { filename: 'sermon.mp3', contentType: 'audio/mpeg' });
+    expect(res.status).toBe(201);
+    expect(res.body.storageKey).toBeTruthy();
+
+    const pool = ownerPool();
+    try {
+      const row = await pool.query<{ mime_type: string; media_id: string }>(
+        'SELECT id AS media_id, mime_type FROM media_assets WHERE storage_key = $1',
+        [res.body.storageKey as string],
+      );
+      expect(row.rows[0].mime_type).toBe('audio/mpeg');
+
+      // Publish and stream: served as audio with nosniff + sandbox.
+      await authed(app, admin).post(`/v1/sermons/${sermonId}/publish`);
+      const stream = await request(app.getHttpServer()).get(`/v1/media/${row.rows[0].media_id}/stream`);
+      expect(stream.status).toBe(200);
+      expect(stream.headers['content-type']).toMatch(/^audio\//);
+      expect(stream.headers['x-content-type-options']).toBe('nosniff');
+      expect(stream.headers['content-security-policy']).toBe('sandbox');
+    } finally {
+      await pool.end();
+    }
+  });
+});
+
+describe('H3: the ledger is immutable at the database level', () => {
+  it('the application role cannot UPDATE posted lines or DELETE journal rows', async () => {
+    const { Client } = await import('pg');
+    const client = new Client({ connectionString: (await import('./harness')).testContext().databaseUrl });
+    await client.connect();
+    try {
+      // Rows are only visible inside a tenant context (RLS) — set one, as
+      // the application would, then try to rewrite a POSTED line.
+      await client.query('BEGIN');
+      await client.query('SELECT set_config($1, $2, true)', ['app.tenant_id', tenants.hkm]);
+      await client.query('SELECT set_config($1, $2, true)', ['app.user_id', '00000000-0000-0000-0000-000000000000']);
+      await expect(
+        client.query(`UPDATE journal_lines SET debit = debit * 2
+                      WHERE id = (SELECT jl.id FROM journal_lines jl
+                                  JOIN journal_entries je ON je.id = jl.entry_id
+                                  WHERE je.status = 'posted' LIMIT 1)`),
+      ).rejects.toThrow(/immutable/i);
+      await client.query('ROLLBACK').catch(() => undefined);
+
+      // DELETE is revoked from the application role entirely (context or not).
+      await expect(
+        client.query("DELETE FROM journal_entries WHERE id = (SELECT id FROM journal_entries LIMIT 1)"),
+      ).rejects.toThrow(/permission denied/i);
+      await expect(
+        client.query("DELETE FROM journal_lines WHERE id = (SELECT id FROM journal_lines LIMIT 1)"),
+      ).rejects.toThrow(/permission denied/i);
+    } finally {
+      await client.end();
+    }
+  });
+
+  it('even the migration owner cannot rewrite posted rows (trigger)', async () => {
+    const owner = ownerPool();
+    try {
+      await expect(
+        owner.query("UPDATE journal_lines SET credit = credit WHERE id = (SELECT id FROM journal_lines LIMIT 1)"),
+      ).rejects.toThrow(/append-only|immutable/i);
+      await expect(
+        owner.query("DELETE FROM journal_entries WHERE id = (SELECT id FROM journal_entries LIMIT 1)"),
+      ).rejects.toThrow(/append-only|immutable/i);
+    } finally {
+      await owner.end();
+    }
+  });
+});
+
+describe('H4 + M1: sessions die when they should', () => {
+  let app: INestApplication;
+
+  beforeAll(async () => {
+    app = await bootApp();
+  });
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('logging out kills the access token IMMEDIATELY (not at JWT expiry)', async () => {
+    const session = await loginAs(app, 'member@hkm.example', tenants.hkm);
+
+    // Authenticated before logout.
+    const before = await authed(app, session).get('/v1/auth/me');
+    expect(before.status).toBe(200);
+
+    const out = await request(app.getHttpServer())
+      .post('/v1/auth/logout')
+      .set('Authorization', `Bearer ${session.accessToken}`);
+    expect([200, 201]).toContain(out.status);
+
+    // The SAME access token is dead on the next request (H4).
+    const after = await authed(app, session).get('/v1/auth/me');
+    expect(after.status).toBe(401);
+  });
+
+  it('a replayed refresh token revokes its whole session (M1)', async () => {
+    const session = await loginAs(app, 'treasurer@hkm.example', tenants.hkm);
+
+    // First refresh: rotates the token (old one becomes replayable).
+    const first = await request(app.getHttpServer())
+      .post('/v1/auth/refresh')
+      .send({ refreshToken: session.refreshToken });
+    expect(first.status).toBe(200);
+    const newAccess = first.body.tokens.accessToken as string;
+    const newRefresh = first.body.tokens.refreshToken as string;
+
+    // The OLD token replayed: 401 AND the session is revoked entirely.
+    const replay = await request(app.getHttpServer())
+      .post('/v1/auth/refresh')
+      .send({ refreshToken: session.refreshToken });
+    expect(replay.status).toBe(401);
+
+    // Both the rotated tokens are now dead too (session revoked).
+    const dead1 = await request(app.getHttpServer())
+      .post('/v1/auth/refresh')
+      .send({ refreshToken: newRefresh });
+    expect(dead1.status).toBe(401);
+    const dead2 = await request(app.getHttpServer())
+      .get('/v1/auth/me')
+      .set('Authorization', `Bearer ${newAccess}`);
+    expect(dead2.status).toBe(401);
+  });
+});
+
+describe('H5: X-Forwarded-For is trusted only from configured proxies', () => {
+  let app: INestApplication;
+
+  beforeAll(async () => {
+    // No configured proxies — the deployment default.
+    app = await bootApp({ trustProxy: 'off' });
+  });
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('rotating X-Forwarded-For does NOT evade the login limiter (all requests share the socket IP)', async () => {
+    let sawLimit = false;
+    for (let i = 0; i < 12; i += 1) {
+      const res = await request(app.getHttpServer())
+        .post('/v1/auth/login')
+        .set('X-Forwarded-For', `10.77.${Math.floor(i / 250)}.${(i % 250) + 1}`) // rotating spoofed IPs
+        .send({ email: 'admin@hkm.example', password: 'WrongPassword1!' });
+      if (res.status === 429) {
+        sawLimit = true;
+        break;
+      }
+      expect(res.status).toBe(401);
+    }
+    // With trust proxy OFF the header is ignored: the 10/10min bucket for
+    // the real socket address trips despite "unique" client IPs.
+    expect(sawLimit).toBe(true);
+
+    const pool = new Pool({ connectionString: process.env.DATABASE_OWNER_URL, max: 1 });
+    try {
+      await pool.query("UPDATE users SET failed_login_count = 0, locked_until = NULL WHERE email = 'admin@hkm.example'");
+      // The socket-IP bucket is shared by every no-header request — clear it
+      // so later suites' logins are unaffected.
+      await pool.query("DELETE FROM rate_limit_counters WHERE bucket_key LIKE 'auth:login:%'");
+    } finally {
+      await pool.end();
+    }
+  });
+});
+
+describe('H6: account security lifecycle', () => {
+  let app: INestApplication;
+  const EMAIL = `audit-h6-${Date.now()}@example.com`;
+  const PASSWORD = 'BrandNewPass!2026';
+
+  beforeAll(async () => {
+    app = await bootApp();
+  });
+  afterAll(async () => {
+    const pool = ownerPool();
+    try {
+      await pool.query('DELETE FROM users WHERE email = $1', [EMAIL]);
+    } finally {
+      await pool.end();
+    }
+    await app.close();
+  });
+
+  it('registration issues NO session and login stays closed until the email token is used', async () => {
+    const reg = await request(app.getHttpServer()).post('/v1/auth/register').send({
+      email: EMAIL,
+      password: PASSWORD,
+      firstName: 'Audit',
+      lastName: 'Hsix',
+    });
+    expect(reg.status).toBe(201);
+    // Dev/test: the verification token is in the response; production sends
+    // it by email and NEVER returns it.
+    expect(reg.body.verification.token).toEqual(expect.any(String));
+    expect(reg.body.tokens).toBeUndefined();
+
+    // Login is blocked before verification.
+    const blocked = await request(app.getHttpServer())
+      .post('/v1/auth/login')
+      .set('X-Forwarded-For', '10.66.0.10')
+      .send({ email: EMAIL, password: PASSWORD });
+    expect(blocked.status).toBe(403);
+
+    // Verify, then login works.
+    const verify = await request(app.getHttpServer())
+      .post('/v1/auth/verify-email')
+      .send({ token: reg.body.verification.token });
+    expect(verify.status).toBe(200);
+
+    const ok = await request(app.getHttpServer())
+      .post('/v1/auth/login')
+      .set('X-Forwarded-For', '10.66.0.11')
+      .send({ email: EMAIL, password: PASSWORD });
+    expect(ok.status).toBe(200);
+    expect(ok.body.tokens.accessToken).toEqual(expect.any(String));
+
+    // The verification token is single-use.
+    const reused = await request(app.getHttpServer())
+      .post('/v1/auth/verify-email')
+      .send({ token: reg.body.verification.token });
+    expect(reused.status).toBe(401);
+  });
+
+  it('locks the ACCOUNT after 5 wrong passwords (429) even from rotating IPs', async () => {
+    for (let i = 0; i < 5; i += 1) {
+      const res = await request(app.getHttpServer())
+        .post('/v1/auth/login')
+        .set('X-Forwarded-For', `10.66.1.${i + 1}`) // different "IP" every time
+        .send({ email: EMAIL, password: 'WrongPassword!1' });
+      expect(res.status).toBe(401);
+    }
+    const locked = await request(app.getHttpServer())
+      .post('/v1/auth/login')
+      .set('X-Forwarded-For', '10.66.1.99')
+      .send({ email: EMAIL, password: PASSWORD });
+    expect(locked.status).toBe(429);
+    expect(locked.body.code ?? locked.body.error?.code).toBe('ACCOUNT_LOCKED');
+
+    // Reset the lock via the DB clock to keep the rest of the suite usable.
+    const pool = ownerPool();
+    try {
+      await pool.query('UPDATE users SET failed_login_count = 0, locked_until = NULL WHERE email = $1', [EMAIL]);
+    } finally {
+      await pool.end();
+    }
+  });
+
+  /** loginAs uses the shared demo password — these accounts have custom ones. */
+  async function loginCustom(email: string, password: string, ip: string) {
+    const res = await request(app.getHttpServer())
+      .post('/v1/auth/login')
+      .set('X-Forwarded-For', ip)
+      .send({ email, password });
+    if (res.status !== 200) throw new Error(`loginCustom failed: ${res.status} ${JSON.stringify(res.body)}`);
+    return { accessToken: res.body.tokens.accessToken as string, refreshToken: res.body.tokens.refreshToken as string, userId: res.body.user.id as string };
+  }
+
+  it('password change requires the current password and kills every OTHER session', async () => {
+    const first = await loginCustom(EMAIL, PASSWORD, '10.66.3.1');
+    const second = await loginCustom(EMAIL, PASSWORD, '10.66.3.2');
+
+    const wrong = await authed(app, first).post('/v1/auth/change-password', {
+      currentPassword: 'NotTheCurrent!1',
+      newPassword: 'AnotherNewPass!2026',
+    });
+    expect(wrong.status).toBe(401);
+
+    const ok = await authed(app, first).post('/v1/auth/change-password', {
+      currentPassword: PASSWORD,
+      newPassword: 'RotatedPass!2026',
+    });
+    expect(ok.status).toBe(201);
+
+    // The OTHER session is revoked instantly (H4); the current one lives on.
+    const other = await authed(app, second).get('/v1/auth/me');
+    expect(other.status).toBe(401);
+    const mine = await authed(app, first).get('/v1/auth/me');
+    expect(mine.status).toBe(200);
+
+    // Reset for the reset-password test below.
+    await authed(app, first).post('/v1/auth/change-password', {
+      currentPassword: 'RotatedPass!2026',
+      newPassword: PASSWORD,
+    });
+  });
+
+  it('password reset: request is generic, the token resets and revokes all sessions', async () => {
+    const session = await loginCustom(EMAIL, PASSWORD, '10.66.4.1');
+
+    // Capture the mailed token from the server log (the response is uniform).
+    const logged: string[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      const line = args.join(' ');
+      if (line.includes('[auth] password reset token for')) logged.push(line);
+    });
+    try {
+      const asked = await request(app.getHttpServer())
+        .post('/v1/auth/forgot-password')
+        .send({ email: EMAIL });
+      expect(asked.status).toBe(200);
+      expect(asked.body).toEqual({ ok: true });
+
+      // Unknown emails produce the SAME response (no account enumeration).
+      const ghost = await request(app.getHttpServer())
+        .post('/v1/auth/forgot-password')
+        .send({ email: 'ghost@nowhere.example' });
+      expect(ghost.status).toBe(200);
+      expect(ghost.body).toEqual({ ok: true });
+
+      expect(logged.length).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+    const token = logged[0].split(': ').pop()!.trim();
+
+    const reset = await request(app.getHttpServer())
+      .post('/v1/auth/reset-password')
+      .send({ token, newPassword: 'ResetPass!2026' });
+    expect(reset.status).toBe(200);
+
+    // Old password no longer works; the new one does.
+    const old = await request(app.getHttpServer())
+      .post('/v1/auth/login')
+      .set('X-Forwarded-For', '10.66.2.1')
+      .send({ email: EMAIL, password: PASSWORD });
+    expect(old.status).toBe(401);
+    const fresh = await request(app.getHttpServer())
+      .post('/v1/auth/login')
+      .set('X-Forwarded-For', '10.66.2.2')
+      .send({ email: EMAIL, password: 'ResetPass!2026' });
+    expect(fresh.status).toBe(200);
+
+    // The pre-reset session died with the reset.
+    const dead = await authed(app, session).get('/v1/auth/me');
+    expect(dead.status).toBe(401);
+
+    // The reset token is single-use.
+    const again = await request(app.getHttpServer())
+      .post('/v1/auth/reset-password')
+      .send({ token, newPassword: 'ResetAgain!2026' });
+    expect(again.status).toBe(401);
+  });
+});
+
+describe('C8: staff lifecycle (invite → role → suspend → deactivate)', () => {
+  let app: INestApplication;
+  const EMAIL = `audit-c8-${Date.now()}@example.com`;
+
+  beforeAll(async () => {
+    app = await bootApp();
+  });
+  afterAll(async () => {
+    const pool = ownerPool();
+    try {
+      await pool.query('DELETE FROM users WHERE email = $1', [EMAIL]);
+      await pool.query(`DELETE FROM invitations WHERE email = $1`, [EMAIL]);
+    } finally {
+      await pool.end();
+    }
+    await app.close();
+  });
+
+  it('invites, accepts, changes roles, suspends and deactivates staff', async () => {
+    // 1. A member cannot invite (permission gate).
+    const member = await loginAs(app, 'member@hkm.example', tenants.hkm);
+    const denied = await authed(app, member).post('/v1/staff/invites', {
+      email: EMAIL,
+      roleKey: 'treasurer',
+    });
+    expect(denied.status).toBe(403);
+
+    // 2. The administrator invites a treasurer.
+    const admin = await loginAs(app, 'admin@hkm.example', tenants.hkm);
+    const invite = await authed(app, admin).post('/v1/staff/invites', {
+      email: EMAIL,
+      roleKey: 'treasurer',
+    });
+    expect(invite.status).toBe(201);
+    expect(invite.body.token).toEqual(expect.any(String)); // dev/test only
+    expect(invite.body.roleKey).toBe('treasurer');
+
+    // 3. The invitee accepts and lands signed in with the treasurer role.
+    const accept = await request(app.getHttpServer()).post('/v1/staff/accept-invite').send({
+      token: invite.body.token,
+      password: 'InviteePass!2026',
+      firstName: 'Grace',
+      lastName: 'Wairimu',
+    });
+    expect(accept.status).toBe(200);
+    expect(accept.body.accessToken).toEqual(expect.any(String));
+    expect(accept.body.tenantId).toBe(tenants.hkm);
+    const invitee = { accessToken: accept.body.accessToken as string, userId: accept.body.userId as string };
+
+    // Treasurer permissions are live: giving:read works, settings:write does not.
+    const giving = await request(app.getHttpServer())
+      .get('/v1/giving/donations')
+      .set('Authorization', `Bearer ${invitee.accessToken}`);
+    expect(giving.status).toBe(200);
+    const settings = await request(app.getHttpServer())
+      .post('/v1/automations/rules')
+      .set('Authorization', `Bearer ${invitee.accessToken}`)
+      .send({ name: 'x', trigger: 'giving_lapsed', title: 't', body: 'b' });
+    expect(settings.status).toBe(403);
+
+    // 4. The invitation is single-use.
+    const reuse = await request(app.getHttpServer()).post('/v1/staff/accept-invite').send({
+      token: invite.body.token,
+      password: 'InviteePass!2026',
+      firstName: 'Clone',
+      lastName: 'Attempt',
+    });
+    expect(reuse.status).toBe(401);
+
+    // 5. Role change: treasurer → usher (permissions change accordingly).
+    const change = await authed(app, admin).patch(`/v1/staff/${invitee.userId}/role`, { roleKey: 'usher' });
+    expect(change.status).toBe(200);
+    const givingAfter = await request(app.getHttpServer())
+      .get('/v1/giving/donations')
+      .set('Authorization', `Bearer ${invitee.accessToken}`);
+    expect(givingAfter.status).toBe(403); // usher has no giving:read
+
+    // 6. Suspension cuts access IMMEDIATELY (session revoked, H4).
+    const suspend = await authed(app, admin).patch(`/v1/staff/${invitee.userId}/status`, { status: 'suspended' });
+    expect(suspend.status).toBe(200);
+    const cutOff = await request(app.getHttpServer())
+      .get('/v1/giving/donations')
+      .set('Authorization', `Bearer ${invitee.accessToken}`);
+    expect([401, 403]).toContain(cutOff.status);
+
+    // Reactivation restores the membership but not the revoked session.
+    const reactivate = await authed(app, admin).patch(`/v1/staff/${invitee.userId}/status`, { status: 'active' });
+    expect(reactivate.status).toBe(200);
+
+    // 7. Deactivation removes the account: login blocked everywhere
+    //    (members:delete — an owner-level decision).
+    const owner = await loginAs(app, 'owner@hkm.example', tenants.hkm);
+    const deactivate = await authed(app, owner).delete(`/v1/staff/${invitee.userId}`);
+    expect(deactivate.status).toBe(200);
+    const login = await request(app.getHttpServer())
+      .post('/v1/auth/login')
+      .set('X-Forwarded-For', '10.88.0.5')
+      .send({ email: EMAIL, password: 'InviteePass!2026' });
+    expect(login.status).toBe(401); // "not active" — the account is gone
+
+    // 8. The owner cannot be suspended or deactivated through staff routes.
+    const ownerSession = await loginAs(app, 'owner@hkm.example', tenants.hkm);
+    const ownerDb = ownerPool();
+    let ownerRow: { id: string };
+    try {
+      ownerRow = (await ownerDb.query<{ id: string }>('SELECT id FROM users WHERE email = $1', ['owner@hkm.example'])).rows[0];
+    } finally {
+      await ownerDb.end();
+    }
+    const ownerSuspend = await authed(app, admin).patch(`/v1/staff/${ownerRow.id}/status`, { status: 'suspended' });
+    expect(ownerSuspend.status).toBeGreaterThanOrEqual(400);
+    const ownerDeactivate = await authed(app, admin).delete(`/v1/staff/${ownerRow.id}`);
+    expect(ownerDeactivate.status).toBeGreaterThanOrEqual(400);
+    // The owner's own session is untouched.
+    const ownerStill = await authed(app, ownerSession).get('/v1/auth/me');
+    expect(ownerStill.status).toBe(200);
+  });
+});
+
+describe('M8 + M6: ops surfaces', () => {
+  let app: INestApplication;
+
+  beforeAll(async () => {
+    app = await bootApp();
+  });
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('exposes Prometheus metrics the shipped alert rules reference', async () => {
+    // Make a request so the counter is non-zero.
+    await request(app.getHttpServer()).get('/v1/health');
+    const res = await request(app.getHttpServer()).get('/v1/metrics');
+    expect(res.status).toBe(200);
+    const text = res.text;
+    for (const metric of [
+      'http_requests_total',
+      'http_request_duration_milliseconds',
+      'church_connect_jobs_queued',
+      'church_connect_rate_limit_degraded',
+      'church_connect_uptime_seconds',
+    ]) {
+      expect(text).toContain(metric);
+    }
+  });
+
+  it('API docs are disabled in production unless ENABLE_SWAGGER', async () => {
+    // The test app runs NODE_ENV=test → docs SHOULD be present here…
+    const docs = await request(app.getHttpServer()).get('/docs').redirects(1);
+    expect(docs.status).toBeLessThan(500);
+    // …and the production switch is verified by config-security.test.ts.
+  });
+});

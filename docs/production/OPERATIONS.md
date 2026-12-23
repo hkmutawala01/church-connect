@@ -154,3 +154,26 @@ offboarding run from the platform console (audit-logged).
 - Daily automations (overdue follow-up reminders) run on the job queue —
   one job per day, idempotent per member. No cron needed.
 - Backup pruning is automatic (28 copies).
+
+
+## Audit round 3 deployment notes
+
+- **Fresh installs:** `pnpm db:migrate` now works against an EMPTY database
+  (runtime role bootstrapped first, password taken from DATABASE_URL —
+  re-running rotate it). Verify any environment with
+  `pnpm --filter @church-connect/database db:verify-fresh`.
+- **Images:** build the web image with
+  `--build-arg API_INTERNAL_URL=http://api.church-connect.svc.cluster.local:4000/v1`
+  (the /api proxy is baked at build time). Verify image contents without
+  Docker: `bash scripts/verify-image-layout.sh`.
+- **Proxies:** set `TRUSTED_PROXIES` to the ingress controller's pod CIDR —
+  without it X-Forwarded-For is ignored (rate limits and the Safaricom
+  allowlist use the socket address).
+- **Staff lifecycle:** use `/v1/staff` (invite, role change, suspend,
+  deactivate). Suspended/deactivated staff lose access immediately.
+- **Backups:** encrypted (AES-256-GCM, ENCRYPTION_KEY) + nightly CronJob
+  with 14-day retention. OFF-SITE copy (S3/velero/rotated disks) is the
+  remaining operator step.
+- **Monitoring:** scrape `/v1/metrics` on port 4000; the alert rules match
+  the exposed metrics exactly.
+- **Docs UI:** `/docs` is disabled in production unless `ENABLE_SWAGGER=true`.

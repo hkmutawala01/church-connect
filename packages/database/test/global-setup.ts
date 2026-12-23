@@ -30,7 +30,7 @@ async function globalSetup() {
   process.env.DATABASE_OWNER_URL = testUrl;
 
   const { applyMigrations } = await import('../scripts/migrate');
-  await applyMigrations(testUrl);
+  await applyMigrations(testUrl, process.env.DATABASE_URL!);
 
   const { createPool, createDb } = await import('../src/client');
   const { runSeed } = await import('../scripts/seed');

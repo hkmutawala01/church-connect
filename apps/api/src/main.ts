@@ -4,6 +4,7 @@ import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AllExceptionsFilter } from './common/http-exception.filter';
 import { LoggingInterceptor } from './common/logging.interceptor';
+import { MetricsService } from './common/metrics.service';
 import { loadDevelopmentEnv } from '@church-connect/config';
 import { AppModule } from './app.module';
 
@@ -63,10 +64,22 @@ async function bootstrap() {
 
   const app = await NestFactory.create(AppModule, { bufferLogs: false });
 
-  // Correct client IPs behind the load balancer / ingress (single trusted
-  // hop) — required for per-IP rate limiting to work in clustered deploys.
+  // Client-IP resolution (audit round 3, H5): X-Forwarded-For is trusted
+  // ONLY when the immediate peer is inside an explicitly configured proxy
+  // CIDR list (TRUSTED_PROXIES) — in Kubernetes that is the ingress
+  // controller's pod network, which overwrites the header with the real
+  // client IP. With NO configured proxies, the header is IGNORED and the
+  // socket address is used: a client rotating X-Forwarded-For values cannot
+  // evade per-IP rate limits or spoof the Safaricom callback allowlist.
+  // (The previous unconditional `trust proxy=1` trusted the FIRST hop from
+  // the socket — on a directly exposed API that IS the attacker.)
   const expressApp = app.getHttpAdapter().getInstance() as { set: (k: string, v: unknown) => void };
-  expressApp.set('trust proxy', 1);
+  const trustedProxies = process.env.TRUSTED_PROXIES?.trim();
+  if (trustedProxies) {
+    expressApp.set('trust proxy', trustedProxies.split(',').map((c) => c.trim()).filter(Boolean));
+  } else {
+    expressApp.set('trust proxy', false);
+  }
 
   app.use(securityHeaders);
   app.use(cookieParser());
@@ -78,19 +91,27 @@ async function bootstrap() {
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
   });
   app.useGlobalFilters(new AllExceptionsFilter());
-  app.useGlobalInterceptors(new LoggingInterceptor());
+  // The interceptor counts Prometheus metrics (audit round 3, M6) — pull the
+  // shared MetricsService from the DI container.
+  app.useGlobalInterceptors(new LoggingInterceptor(app.get(MetricsService)));
   app.enableShutdownHooks();
 
-  const swaggerConfig = new DocumentBuilder()
-    .setTitle('Church Connect API')
-    .setDescription(
-      'Multi-tenant church management platform API. Tenant context is derived from verified credentials; row-level security is enforced in PostgreSQL.',
-    )
-    .setVersion('0.1.0')
-    .addBearerAuth()
-    .build();
-  const document = SwaggerModule.createDocument(app, swaggerConfig);
-  SwaggerModule.setup('docs', app, document);
+  // API docs (audit round 3, M8): Swagger is a development/testing surface.
+  // In production it is disabled unless explicitly re-enabled with
+  // ENABLE_SWAGGER=true (e.g. for an authenticated internal gateway).
+  const swaggerEnabled = process.env.NODE_ENV !== 'production' || process.env.ENABLE_SWAGGER === 'true';
+  if (swaggerEnabled) {
+    const swaggerConfig = new DocumentBuilder()
+      .setTitle('Church Connect API')
+      .setDescription(
+        'Multi-tenant church management platform API. Tenant context is derived from verified credentials; row-level security is enforced in PostgreSQL.',
+      )
+      .setVersion('0.1.0')
+      .addBearerAuth()
+      .build();
+    const document = SwaggerModule.createDocument(app, swaggerConfig);
+    SwaggerModule.setup('docs', app, document);
+  }
 
   const port = Number(process.env.API_PORT ?? 4000);
   await app.listen(port, '0.0.0.0');
