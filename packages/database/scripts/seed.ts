@@ -16,7 +16,22 @@
 import { sql } from 'drizzle-orm';
 import type { Db } from '../src/client';
 import {
+  attendanceHeadcounts,
+  attendanceRecords,
+  attendanceSessions,
   auditLogs,
+  eventRegistrations,
+  events,
+  families,
+  familyMembers,
+  followupActivities,
+  groupMembers,
+  ministries,
+  ministryMembers,
+  smallGroups,
+  visitorFollowups,
+  visitorRecords,
+  volunteers,
   branches,
   members,
   permissions as permissionsTable,
@@ -247,12 +262,12 @@ export async function runSeed(db: Db): Promise<SeedResult> {
   const hkmRuai = branchRows.find((b) => b.tenantId === hkm.id && b.name === 'Ruai Branch')!;
   const lwcMain = branchRows.find((b) => b.tenantId === lwc.id)!;
 
-  await db.insert(services).values([
+  const serviceRows = await db.insert(services).values([
     { tenantId: hkm.id, branchId: hkmMain.id, name: 'Sunday Celebration Service', serviceType: 'sunday', dayOfWeek: 0, startTime: '09:30', endTime: '12:00', location: 'Main Auditorium' },
     { tenantId: hkm.id, branchId: hkmMain.id, name: 'Midweek Prayer & Word', serviceType: 'prayer', dayOfWeek: 3, startTime: '18:00', endTime: '19:30', location: 'Prayer Hall' },
     { tenantId: hkm.id, branchId: hkmRuai.id, name: 'Ruai Sunday Service', serviceType: 'sunday', dayOfWeek: 0, startTime: '10:00', endTime: '12:30', location: 'Ruai Sanctuary' },
     { tenantId: lwc.id, branchId: lwcMain.id, name: 'Sunday Gathering', serviceType: 'sunday', dayOfWeek: 0, startTime: '10:00', endTime: '12:30', location: 'Main Hall' },
-  ]);
+  ]).returning({ id: services.id, name: services.name, tenantId: services.tenantId });
 
   // ── 6. Demo users ────────────────────────────────────────────────────────
   interface DemoUserSpec {
@@ -411,8 +426,8 @@ export async function runSeed(db: Db): Promise<SeedResult> {
   const hkmMemberRows = await db
     .insert(members)
     .values(hkmMemberValues)
-    .returning({ id: members.id, email: members.email });
-  await db.insert(members).values(lwcMemberValues);
+    .returning({ id: members.id, email: members.email, firstName: members.firstName, lastName: members.lastName, status: members.status, branchId: members.branchId });
+  const lwcMemberRows = await db.insert(members).values(lwcMemberValues).returning({ id: members.id, email: members.email, firstName: members.firstName, lastName: members.lastName, status: members.status, branchId: members.branchId });
 
   // Branch pastors (cross-referenced member records).
   const memberBySpecEmail = new Map(hkmMemberRows.map((r) => [r.email, r.id]));
@@ -427,7 +442,17 @@ export async function runSeed(db: Db): Promise<SeedResult> {
     WHERE id = ${hkmRuai.id}
   `);
 
-  // ── 8. Seed audit entry ──────────────────────────────────────────────────
+  // ── 8. Operations data (families, ministries, groups, events, attendance, visitors)
+  const { seedOperations } = await import('./seed-operations');
+  await seedOperations(db, {
+    hkmTenantId: hkm.id,
+    lwcTenantId: lwc.id,
+    hkmMembers: hkmMemberRows,
+    lwcMembers: lwcMemberRows,
+    serviceRows,
+  });
+
+  // ── 9. Seed audit entry ──────────────────────────────────────────────────
   await db.insert(auditLogs).values({
     tenantId: hkm.id,
     action: 'tenant.seeded',

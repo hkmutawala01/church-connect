@@ -22,4 +22,11 @@ export class PublicController {
   async tenant(@Param('slug') slug: string) {
     return this.tenantService.getTenantBySlug(slug);
   }
+
+  /** Upcoming public events for the public website. */
+  @Public()
+  @Get('tenant/:slug/events')
+  async events(@Param('slug') slug: string) {
+    return this.tenantService.listPublicEvents(slug);
+  }
 }

@@ -18,6 +18,7 @@ export default async function SiteLayout({ children }: { children: React.ReactNo
             <span className="font-heading text-lg font-semibold tracking-wide">{name}</span>
           </Link>
           <nav className="hidden md:flex items-center gap-6 text-sm">
+            <Link href="/events" className="opacity-80 hover:opacity-100 transition">Events</Link>
             <Link href="/about" className="opacity-80 hover:opacity-100 transition">About</Link>
             <Link href="/branches" className="opacity-80 hover:opacity-100 transition">Branches</Link>
             <Link href="/contact" className="opacity-80 hover:opacity-100 transition">Contact</Link>

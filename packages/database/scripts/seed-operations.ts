@@ -1,0 +1,388 @@
+/**
+ * Phase 3 seed: church operations data (families, ministries, groups,
+ * events, volunteers, attendance, visitors). Deterministic; runs as the
+ * owner role like the rest of the seed.
+ */
+import type { Db } from '../src/client';
+import {
+  attendanceHeadcounts,
+  attendanceRecords,
+  attendanceSessions,
+  eventRegistrations,
+  events,
+  families,
+  familyMembers,
+  followupActivities,
+  groupMembers,
+  ministries,
+  ministryMembers,
+  smallGroups,
+  visitorFollowups,
+  visitorRecords,
+  volunteers,
+} from '../src/schema';
+
+export interface SeedMemberRow {
+  id: string;
+  email: string | null;
+  firstName: string;
+  lastName: string;
+  status: string;
+  branchId: string | null;
+}
+
+export interface OperationsSeedInput {
+  hkmTenantId: string;
+  lwcTenantId: string;
+  hkmMembers: SeedMemberRow[];
+  lwcMembers: SeedMemberRow[];
+  serviceRows: { id: string; name: string; tenantId: string }[];
+}
+
+/** Deterministic RNG local to this module (same stream as main seed). */
+function mulberry32(seed: number) {
+  let a = seed;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rand = mulberry32(20261223);
+const pick = <T>(arr: readonly T[]): T => arr[Math.floor(rand() * arr.length)];
+const randInt = (min: number, max: number) => min + Math.floor(rand() * (max - min + 1));
+
+/** The last N dates matching `weekday` (0=Sunday) up to today. */
+function lastWeekdays(weekday: number, count: number): string[] {
+  const out: string[] = [];
+  const d = new Date();
+  d.setHours(12, 0, 0, 0);
+  while (out.length < count) {
+    if (d.getDay() === weekday) {
+      out.push(d.toISOString().slice(0, 10));
+    }
+    d.setDate(d.getDate() - 1);
+  }
+  return out;
+}
+
+function futureDate(daysAhead: number): Date {
+  const d = new Date();
+  d.setDate(d.getDate() + daysAhead);
+  d.setHours(10, 0, 0, 0);
+  return d;
+}
+function pastDate(daysBack: number): Date {
+  const d = new Date();
+  d.setDate(d.getDate() - daysBack);
+  d.setHours(10, 0, 0, 0);
+  return d;
+}
+
+export async function seedOperations(db: Db, input: OperationsSeedInput): Promise<void> {
+  const { hkmTenantId, lwcTenantId, hkmMembers, lwcMembers, serviceRows } = input;
+
+  // ── Families (HKM): group the generated members into households ──────────
+  const memberPool = hkmMembers.filter((m) => m.status === 'member');
+  const familyCount = 10;
+  const familyRows = await db
+    .insert(families)
+    .values(
+      Array.from({ length: familyCount }, (_, i) => {
+        const head = memberPool[i * 2];
+        return { tenantId: hkmTenantId, familyName: `${head.lastName} Family` };
+      }),
+    )
+    .returning({ id: families.id });
+
+  const familyMemberValues: (typeof familyMembers.$inferInsert)[] = [];
+  for (let i = 0; i < familyCount; i++) {
+    const head = memberPool[i * 2];
+    const spouse = memberPool[i * 2 + 1];
+    const child = memberPool[familyCount * 2 + i];
+    familyMemberValues.push(
+      { tenantId: hkmTenantId, familyId: familyRows[i].id, memberId: head.id, relationship: 'head', isPrimary: true },
+      { tenantId: hkmTenantId, familyId: familyRows[i].id, memberId: spouse.id, relationship: 'spouse' },
+    );
+    if (child) {
+      familyMemberValues.push({ tenantId: hkmTenantId, familyId: familyRows[i].id, memberId: child.id, relationship: 'child' });
+    }
+  }
+  await db.insert(familyMembers).values(familyMemberValues);
+
+  // ── Ministries ────────────────────────────────────────────────────────────
+  const ministrySpecs = [
+    { name: 'Worship & Music', category: 'worship', description: 'Choir, band and worship leading.' },
+    { name: 'Ushering & Protocol', category: 'service', description: 'Welcoming, seating and order.' },
+    { name: 'Media & Sound', category: 'technical', description: 'Sound engineering, livestream and media.' },
+    { name: 'Children Ministry', category: 'children', description: 'Sunday school and child care.' },
+    { name: 'Youth Ministry', category: 'youth', description: 'Teens and young adults.' },
+    { name: 'Hospitality & Welfare', category: 'care', description: 'Refreshments, visits and benevolence.' },
+  ];
+  const ministryRows = await db
+    .insert(ministries)
+    .values(
+      ministrySpecs.map((spec, i) => ({
+        tenantId: hkmTenantId,
+        name: spec.name,
+        category: spec.category,
+        description: spec.description,
+        leaderMemberId: memberPool[i + 3]?.id ?? null,
+      })),
+    )
+    .returning({ id: ministries.id, name: ministries.name });
+
+  const ministryMemberValues: (typeof ministryMembers.$inferInsert)[] = [];
+  for (const ministry of ministryRows) {
+    const team = [...memberPool].sort(() => rand() - 0.5).slice(0, randInt(4, 7));
+    for (const person of team) {
+      ministryMemberValues.push({
+        tenantId: hkmTenantId,
+        ministryId: ministry.id,
+        memberId: person.id,
+        role: rand() < 0.15 ? 'assistant' : 'member',
+        joinedAt: `202${randInt(2, 5)}-0${randInt(1, 9)}-1${randInt(0, 8)}`,
+      });
+    }
+  }
+  await db.insert(ministryMembers).values(ministryMemberValues);
+
+  await db.insert(ministries).values([
+    { tenantId: lwcTenantId, name: 'Worship Team', category: 'worship', description: 'Praise and worship.' },
+    { tenantId: lwcTenantId, name: 'Welcome Team', category: 'service', description: 'Ushering and hospitality.' },
+  ]);
+
+  // ── Small groups ──────────────────────────────────────────────────────────
+  const groupRows = await db
+    .insert(smallGroups)
+    .values([
+      { tenantId: hkmTenantId, name: 'Ruai Home Fellowship', leaderMemberId: memberPool[6]?.id, meetingDay: 2, meetingTime: '18:30', location: 'Ruai, Kangundo Road' },
+      { tenantId: hkmTenantId, name: 'Young Professionals Fellowship', leaderMemberId: memberPool[7]?.id, meetingDay: 5, meetingTime: '18:00', location: 'CBD, Bihi Towers' },
+      { tenantId: hkmTenantId, name: 'Women of Faith', leaderMemberId: memberPool[8]?.id, meetingDay: 3, meetingTime: '14:00', location: 'Main Hall' },
+      { tenantId: hkmTenantId, name: 'New Believers Class', leaderMemberId: memberPool[9]?.id, meetingDay: 0, meetingTime: '09:00', location: 'Classroom A' },
+    ])
+    .returning({ id: smallGroups.id });
+
+  const groupMemberValues: (typeof groupMembers.$inferInsert)[] = [];
+  for (const group of groupRows) {
+    const members2 = [...memberPool].sort(() => rand() - 0.5).slice(0, randInt(5, 8));
+    for (const person of members2) {
+      groupMemberValues.push({ tenantId: hkmTenantId, groupId: group.id, memberId: person.id, joinedAt: `202${randInt(3, 6)}-0${randInt(1, 9)}-0${randInt(1, 9)}` });
+    }
+  }
+  await db.insert(groupMembers).values(groupMemberValues);
+
+  // ── Events & registrations ────────────────────────────────────────────────
+  const eventSpecs = [
+    { title: 'Youth Alive Camp', category: 'youth', days: 12, durationH: 72, location: 'Lukenya Getaway', capacity: 120 },
+    { title: 'Community Medical Outreach', category: 'outreach', days: 20, durationH: 6, location: 'Mukuru kwa Reuben', capacity: 300 },
+    { title: 'Marriage Enrichment Seminar', category: 'family', days: 27, durationH: 4, location: 'Main Auditorium', capacity: 80 },
+    { title: 'Night of Worship & Prayer', category: 'prayer', days: 34, durationH: 5, location: 'Main Auditorium', capacity: null },
+    { title: 'New Believers Baptism Class', category: 'discipleship', days: 41, durationH: 2, location: 'Classroom A', capacity: 40 },
+    { title: 'Leadership Retreat', category: 'leadership', days: 55, durationH: 24, location: 'Naivasha', capacity: 45 },
+  ];
+  const eventRows = await db
+    .insert(events)
+    .values([
+      ...eventSpecs.map((spec) => {
+        const startsAt = futureDate(spec.days);
+        return {
+          tenantId: hkmTenantId,
+          title: spec.title,
+          description: `${spec.title} — organized by HKM Ministries. All are welcome.`,
+          category: spec.category,
+          startsAt,
+          endsAt: new Date(startsAt.getTime() + spec.durationH * 3600_000),
+          location: spec.location,
+          status: 'published',
+          isPublic: true,
+          capacity: spec.capacity,
+        };
+      }),
+      {
+        tenantId: hkmTenantId,
+        title: 'Thanksgiving Sunday',
+        category: 'service',
+        startsAt: pastDate(60),
+        endsAt: new Date(pastDate(60).getTime() + 3 * 3600_000),
+        location: 'Main Auditorium',
+        status: 'completed',
+        isPublic: true,
+        capacity: null,
+      },
+    ])
+    .returning({ id: events.id, title: events.title });
+
+  const registrationValues: (typeof eventRegistrations.$inferInsert)[] = [];
+  for (const event of eventRows.slice(0, 4)) {
+    const attendees = [...memberPool].sort(() => rand() - 0.5).slice(0, randInt(6, 14));
+    for (const person of attendees) {
+      registrationValues.push({ tenantId: hkmTenantId, eventId: event.id, memberId: person.id });
+    }
+  }
+  await db.insert(eventRegistrations).values(registrationValues);
+
+  const lwcEvents = await db
+    .insert(events)
+    .values([
+      { tenantId: lwcTenantId, title: 'Carols Night', category: 'service', startsAt: futureDate(8), location: 'Main Hall', status: 'published', isPublic: true },
+      { tenantId: lwcTenantId, title: 'Men\u2019s Breakfast', category: 'family', startsAt: futureDate(16), location: 'Fellowship Hall', status: 'published', isPublic: false },
+    ])
+    .returning({ id: events.id });
+  const lwcAttendees = lwcMembers.filter((m) => m.status === 'member').slice(0, 5);
+  await db.insert(eventRegistrations).values(
+    lwcAttendees.map((person) => ({ tenantId: lwcTenantId, eventId: lwcEvents[0].id, memberId: person.id })),
+  );
+
+  // ── Volunteers, shifts, assignments ──────────────────────────────────────
+  const volunteerRows = await db
+    .insert(volunteers)
+    .values(
+      [...memberPool]
+        .sort(() => rand() - 0.5)
+        .slice(0, 12)
+        .map((person, i) => ({
+          tenantId: hkmTenantId,
+          memberId: person.id,
+          ministryId: ministryRows[i % ministryRows.length].id,
+          status: rand() < 0.85 ? 'active' : 'paused',
+          skills: [pick(['sound', 'music', 'teaching', 'ushering', 'first_aid', 'cooking', 'photography'])],
+          joinedAt: `202${randInt(2, 5)}-0${randInt(1, 9)}-1${randInt(0, 8)}`,
+        })),
+    )
+    .returning({ id: volunteers.id });
+
+  const { volunteerShifts, volunteerAssignments } = await import('../src/schema');
+  const shiftRows = await db
+    .insert(volunteerShifts)
+    .values([
+      { tenantId: hkmTenantId, eventId: eventRows[0].id, name: 'Camp counselors', startsAt: futureDate(12), endsAt: new Date(futureDate(12).getTime() + 72 * 3600_000), capacity: 10 },
+      { tenantId: hkmTenantId, eventId: eventRows[1].id, name: 'Medical team support', startsAt: futureDate(20), endsAt: new Date(futureDate(20).getTime() + 6 * 3600_000), capacity: 8 },
+      { tenantId: hkmTenantId, eventId: eventRows[1].id, name: 'Crowd guidance', startsAt: futureDate(20), endsAt: new Date(futureDate(20).getTime() + 6 * 3600_000), capacity: 12 },
+    ])
+    .returning({ id: volunteerShifts.id });
+
+  await db.insert(volunteerAssignments).values(
+    volunteerRows.slice(0, 9).map((volunteer, i) => ({
+      tenantId: hkmTenantId,
+      shiftId: shiftRows[i % shiftRows.length].id,
+      volunteerId: volunteer.id,
+      status: rand() < 0.6 ? 'confirmed' : 'assigned',
+    })),
+  );
+
+  // ── Attendance (last 10 Sundays + 6 midweek services) ────────────────────
+  const celebration = serviceRows.find((s) => s.tenantId === hkmTenantId && s.name === 'Sunday Celebration Service')!;
+  const midweek = serviceRows.find((s) => s.tenantId === hkmTenantId && s.name === 'Midweek Prayer & Word')!;
+  const sundays = lastWeekdays(0, 10);
+  const wednesdays = lastWeekdays(3, 6);
+
+  const sessionValues: (typeof attendanceSessions.$inferInsert)[] = [
+    ...sundays.map((date) => ({ tenantId: hkmTenantId, serviceId: celebration.id, sessionDate: date, status: 'closed' })),
+    ...wednesdays.map((date) => ({ tenantId: hkmTenantId, serviceId: midweek.id, sessionDate: date, status: 'closed' })),
+  ];
+  const sessionRows = await db
+    .insert(attendanceSessions)
+    .values(sessionValues)
+    .returning({ id: attendanceSessions.id, serviceId: attendanceSessions.serviceId, sessionDate: attendanceSessions.sessionDate });
+
+  const recordValues: (typeof attendanceRecords.$inferInsert)[] = [];
+  const headcountValues: (typeof attendanceHeadcounts.$inferInsert)[] = [];
+  for (const session of sessionRows) {
+    const isSunday = session.serviceId === celebration.id;
+    const present = [...memberPool].sort(() => rand() - 0.5).slice(0, isSunday ? randInt(24, 38) : randInt(8, 16));
+    for (const person of present) {
+      recordValues.push({ tenantId: hkmTenantId, sessionId: session.id, memberId: person.id, checkinMethod: rand() < 0.7 ? 'manual' : 'self_checkin' });
+    }
+    const categories: [string, number][] = isSunday
+      ? [['men', randInt(28, 45)], ['women', randInt(35, 55)], ['children', randInt(12, 25)], ['visitors', randInt(1, 6)]]
+      : [['men', randInt(5, 12)], ['women', randInt(8, 18)], ['children', randInt(0, 4)], ['visitors', randInt(0, 2)]];
+    for (const [category, count] of categories) {
+      headcountValues.push({ tenantId: hkmTenantId, sessionId: session.id, category, count });
+    }
+  }
+  await db.insert(attendanceRecords).values(recordValues);
+  await db.insert(attendanceHeadcounts).values(headcountValues);
+
+  const lwcService = serviceRows.find((s) => s.tenantId === lwcTenantId)!;
+  const lwcSessionRows = await db
+    .insert(attendanceSessions)
+    .values(
+      lastWeekdays(0, 4).map((date) => ({ tenantId: lwcTenantId, serviceId: lwcService.id, sessionDate: date, status: 'closed' })),
+    )
+    .returning({ id: attendanceSessions.id });
+  const lwcPool = lwcMembers.filter((m) => m.status === 'member');
+  await db.insert(attendanceRecords).values(
+    lwcSessionRows.flatMap((session) =>
+      lwcPool.slice(0, randInt(6, 10)).map((person) => ({ tenantId: lwcTenantId, sessionId: session.id, memberId: person.id })),
+    ),
+  );
+  await db.insert(attendanceHeadcounts).values(
+    lwcSessionRows.flatMap((session) => [
+      { tenantId: lwcTenantId, sessionId: session.id, category: 'men', count: randInt(10, 20) },
+      { tenantId: lwcTenantId, sessionId: session.id, category: 'women', count: randInt(12, 24) },
+      { tenantId: lwcTenantId, sessionId: session.id, category: 'children', count: randInt(3, 8) },
+    ]),
+  );
+
+  // ── Visitors & follow-ups ────────────────────────────────────────────────
+  const VISITOR_NAMES: [string, string][] = [
+    ['Kevin', 'Ochieng'], ['Brenda', 'Chepkoech'], ['Alex', 'Mutua'], ['Diana', 'Mumo'],
+    ['Victor', 'Kiptoo'], ['Naomi', 'Atieno'], ['Collins', 'Barasa'], ['Sharon', 'Nyambura'],
+  ];
+  const visitorMemberRows = await db
+    .insert((await import('../src/schema')).members)
+    .values(
+      VISITOR_NAMES.map(([firstName, lastName], i) => ({
+        tenantId: hkmTenantId,
+        branchId: memberPool[0].branchId,
+        membershipNumber: `HKM-V${String(i + 1).padStart(3, '0')}`,
+        firstName,
+        lastName,
+        gender: ['Brenda', 'Diana', 'Naomi', 'Sharon'].includes(firstName) ? 'female' : 'male',
+        phone: `+2547${randInt(10, 99)}${randInt(1000000, 9999999)}`,
+        status: 'visitor',
+      })),
+    )
+    .returning({ id: (await import('../src/schema')).members.id });
+
+  const visitRows = await db
+    .insert(visitorRecords)
+    .values(
+      visitorMemberRows.map((visitor, i) => ({
+        tenantId: hkmTenantId,
+        memberId: visitor.id,
+        visitDate: lastWeekdays(0, 3)[i % 3],
+        serviceId: celebration.id,
+        source: pick(['invitation', 'walk_in', 'online', 'event']),
+        notes: rand() < 0.5 ? 'First time visitor — very friendly.' : null,
+      })),
+    )
+    .returning({ id: visitorRecords.id, memberId: visitorRecords.memberId });
+
+  const followupRows = await db
+    .insert(visitorFollowups)
+    .values(
+      visitRows.map((visit, i) => ({
+        tenantId: hkmTenantId,
+        visitorMemberId: visit.memberId,
+        assignedToMemberId: memberPool[i % 6].id,
+        status: i < 4 ? 'pending' : i < 7 ? 'completed' : 'cancelled',
+        dueAt: futureDate(randInt(1, 5)).toISOString().slice(0, 10),
+        completedAt: i >= 4 && i < 7 ? new Date() : null,
+        notes: 'Call, welcome and invite to next service.',
+      })),
+    )
+    .returning({ id: visitorFollowups.id });
+
+  await db.insert(followupActivities).values(
+    followupRows.slice(4, 7).map((followup) => ({
+      tenantId: hkmTenantId,
+      followupId: followup.id,
+      activityType: 'phone_call',
+      notes: 'Spoke with the visitor — appreciated the call and will attend again.',
+    })),
+  );
+}

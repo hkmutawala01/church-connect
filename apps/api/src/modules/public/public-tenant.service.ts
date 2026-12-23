@@ -1,8 +1,9 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { eq } from 'drizzle-orm';
+import { and, eq, gte, asc } from 'drizzle-orm';
 import {
   type Db,
   branches,
+  events,
   runAsPublic,
   services,
   tenantBranding,
@@ -97,5 +98,39 @@ export class PublicTenantService {
 
     if (!info) throw new NotFoundException('Church not found.');
     return info;
+  }
+
+  /** Upcoming published public events for the public website. */
+  async listPublicEvents(slug: string) {
+    return runAsPublic(this.db, async (tx) => {
+      const [tenant] = await tx
+        .select({ id: tenants.id })
+        .from(tenants)
+        .where(eq(tenants.slug, slug))
+        .limit(1);
+      if (!tenant) throw new NotFoundException('Church not found.');
+      const rows = await tx
+        .select({
+          id: events.id,
+          title: events.title,
+          description: events.description,
+          category: events.category,
+          startsAt: events.startsAt,
+          endsAt: events.endsAt,
+          location: events.location,
+        })
+        .from(events)
+        .where(
+          and(
+            eq(events.tenantId, tenant.id),
+            eq(events.isPublic, true),
+            eq(events.status, 'published'),
+            gte(events.startsAt, new Date()),
+          ),
+        )
+        .orderBy(asc(events.startsAt))
+        .limit(20);
+      return { items: rows };
+    });
   }
 }

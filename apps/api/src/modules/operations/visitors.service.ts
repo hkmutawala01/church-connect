@@ -1,0 +1,203 @@
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { and, count, desc, eq, sql } from 'drizzle-orm';
+import {
+  type Db,
+  followupActivities,
+  members,
+  runAsTenant,
+  visitorFollowups,
+  visitorRecords,
+  services,
+} from '@church-connect/database';
+import { DB } from '../../common/tokens';
+import { pageBounds } from '@church-connect/validation';
+
+/** Visitor & newcomer management: visits, follow-ups, activities. */
+@Injectable()
+export class VisitorsService {
+  constructor(@Inject(DB) private readonly db: Db) {}
+
+  /** Visitors with their latest visit and open follow-up state. */
+  async list(tenantId: string, userId: string, query: { page: number; pageSize: number }) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const { limit, offset } = pageBounds(query);
+      const rows = await tx
+        .select({
+          memberId: members.id,
+          firstName: members.firstName,
+          lastName: members.lastName,
+          phone: members.phone,
+          email: members.email,
+          status: members.status,
+          lastVisit: sql<string | null>`(SELECT max(vr.visit_date)::text FROM visitor_records vr WHERE vr.member_id = ${members.id})`,
+          visitCount: sql<number>`(SELECT count(*)::int FROM visitor_records vr WHERE vr.member_id = ${members.id})`,
+          pendingFollowup: sql<number>`(SELECT count(*)::int FROM visitor_followups vf WHERE vf.visitor_member_id = ${members.id} AND vf.status = 'pending')`,
+        })
+        .from(members)
+        .where(and(eq(members.tenantId, tenantId), eq(members.status, 'visitor')))
+        .orderBy(desc(members.createdAt))
+        .limit(limit)
+        .offset(offset);
+
+      const [{ value: total }] = await tx
+        .select({ value: count() })
+        .from(members)
+        .where(and(eq(members.tenantId, tenantId), eq(members.status, 'visitor')));
+
+      return { items: rows, total: Number(total), page: query.page, pageSize: query.pageSize };
+    }, userId);
+  }
+
+  /** Record a visit: creates the visitor member record (if new) + visit row. */
+  async recordVisit(
+    tenantId: string,
+    userId: string,
+    input: {
+      firstName: string; lastName: string; gender?: string; phone?: string; email?: string;
+      visitDate: string; serviceId?: string; source?: string; notes?: string;
+    },
+  ) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const nextNumber = await nextVisitorNumber(tx, tenantId);
+      const [visitor] = await tx
+        .insert(members)
+        .values({
+          tenantId,
+          membershipNumber: nextNumber,
+          firstName: input.firstName,
+          lastName: input.lastName,
+          gender: input.gender,
+          phone: input.phone,
+          email: input.email,
+          status: 'visitor',
+          joinedAt: input.visitDate,
+          notes: input.notes,
+        })
+        .returning();
+
+      const [visit] = await tx
+        .insert(visitorRecords)
+        .values({
+          tenantId,
+          memberId: visitor.id,
+          visitDate: input.visitDate,
+          serviceId: input.serviceId,
+          source: input.source,
+          notes: input.notes,
+        })
+        .returning();
+
+      // Default follow-up task: due within 3 days, unassigned.
+      const [followup] = await tx
+        .insert(visitorFollowups)
+        .values({
+          tenantId,
+          visitorMemberId: visitor.id,
+          status: 'pending',
+          dueAt: addDays(input.visitDate, 3),
+          notes: 'Welcome call / message within 3 days.',
+        })
+        .returning();
+
+      return { visitor, visit, followup };
+    }, userId);
+  }
+
+  async followups(
+    tenantId: string,
+    userId: string,
+    query: { page: number; pageSize: number; status?: string },
+  ) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const where = query.status
+        ? and(eq(visitorFollowups.tenantId, tenantId), eq(visitorFollowups.status, query.status))
+        : eq(visitorFollowups.tenantId, tenantId);
+      const { limit, offset } = pageBounds(query);
+      const rows = await tx
+        .select({
+          id: visitorFollowups.id,
+          status: visitorFollowups.status,
+          dueAt: visitorFollowups.dueAt,
+          notes: visitorFollowups.notes,
+          completedAt: visitorFollowups.completedAt,
+          visitorFirstName: members.firstName,
+          visitorLastName: members.lastName,
+          visitorPhone: members.phone,
+          visitorMemberId: members.id,
+        })
+        .from(visitorFollowups)
+        .innerJoin(members, eq(members.id, visitorFollowups.visitorMemberId))
+        .where(where)
+        .orderBy(visitorFollowups.status, visitorFollowups.dueAt)
+        .limit(limit)
+        .offset(offset);
+
+      const [{ value: total }] = await tx
+        .select({ value: count() })
+        .from(visitorFollowups)
+        .where(where);
+
+      return { items: rows, total: Number(total), page: query.page, pageSize: query.pageSize };
+    }, userId);
+  }
+
+  async createFollowup(
+    tenantId: string,
+    userId: string,
+    input: { visitorMemberId: string; assignedToMemberId?: string; dueAt?: string; notes?: string },
+  ) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [created] = await tx
+        .insert(visitorFollowups)
+        .values({
+          tenantId,
+          visitorMemberId: input.visitorMemberId,
+          assignedToMemberId: input.assignedToMemberId,
+          dueAt: input.dueAt ?? addDays(new Date().toISOString().slice(0, 10), 3),
+          notes: input.notes,
+        })
+        .returning();
+      return created;
+    }, userId);
+  }
+
+  /** Complete a follow-up and record the activity (audit-friendly). */
+  async completeFollowup(tenantId: string, userId: string, followupId: string, notes?: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [updated] = await tx
+        .update(visitorFollowups)
+        .set({ status: 'completed', completedAt: new Date() })
+        .where(and(eq(visitorFollowups.id, followupId), eq(visitorFollowups.tenantId, tenantId)))
+        .returning();
+      if (!updated) throw new NotFoundException('Follow-up not found.');
+      await tx.insert(followupActivities).values({
+        tenantId,
+        followupId,
+        activityType: 'completion',
+        notes: notes ?? 'Follow-up completed.',
+      });
+      return updated;
+    }, userId);
+  }
+
+  async services(tenantId: string, userId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) =>
+      tx.select({ id: services.id, name: services.name }).from(services).where(eq(services.isActive, true)),
+    }, userId);
+  }
+}
+
+async function nextVisitorNumber(tx: Parameters<Parameters<typeof runAsTenant>[2]>[0], tenantId: string): Promise<string> {
+  const { count: countFn } = await import('drizzle-orm');
+  const [row] = await tx
+    .select({ value: countFn() })
+    .from(members)
+    .where(and(eq(members.tenantId, tenantId), eq(members.status, 'visitor')));
+  return `CC-V${String(Number(row?.value ?? 0) + 1).padStart(4, '0')}`;
+}
+
+function addDays(dateStr: string, days: number): string {
+  const d = new Date(`${dateStr}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}

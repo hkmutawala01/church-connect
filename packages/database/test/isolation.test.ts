@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Pool } from 'pg';
 import { eq, sql } from 'drizzle-orm';
 import { createDb, createPool, runAsPlatform, runAsPublic, runAsTenant, runWithContext } from '../src';
-import { branches, members, services, tenants, tenantMemberships } from '../src/schema';
+import { branches, events, members, services, tenants, tenantMemberships } from '../src/schema';
 
 let appDb: ReturnType<typeof createDb>;
 let ownerDb: ReturnType<typeof createDb>;
@@ -58,11 +58,22 @@ describe('database-level tenant isolation (restricted role + RLS)', () => {
     const lwcMembers = await runAsTenant(appDb, lwcTenantId, async (tx) =>
       tx.select({ id: members.id }).from(members),
     );
-    expect(hkmMembers.length).toBe(44);
+    expect(hkmMembers.length).toBe(52); // 44 members + 8 seeded visitors
     expect(lwcMembers.length).toBe(16);
     const hkmIds = new Set(hkmMembers.map((m) => m.id));
     const overlap = lwcMembers.filter((m) => hkmIds.has(m.id));
     expect(overlap).toHaveLength(0);
+  });
+
+  it('scopes event reads to the active tenant (operations domain)', async () => {
+    const hkmEvents = await runAsTenant(appDb, hkmTenantId, async (tx) =>
+      tx.select({ id: events.id }).from(events),
+    );
+    const lwcEvents = await runAsTenant(appDb, lwcTenantId, async (tx) =>
+      tx.select({ id: events.id }).from(events),
+    );
+    expect(hkmEvents.length).toBeGreaterThanOrEqual(5);
+    expect(lwcEvents.length).toBe(2);
   });
 
   it('blocks cross-tenant INSERTs (RLS violation)', async () => {

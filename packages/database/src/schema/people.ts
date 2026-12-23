@@ -78,6 +78,8 @@ export const members = pgTable(
     uniqueIndex('members_tenant_user_uq').on(t.tenantId, t.userId),
     index('members_tenant_status_idx').on(t.tenantId, t.status),
     index('members_tenant_name_idx').on(t.tenantId, t.lastName, t.firstName),
+    // Composite target for FKs from the operations domain.
+    unique('members_id_tenant_uq').on(t.id, t.tenantId),
     // Composite FK: a member's branch must belong to the same tenant.
     foreignKey({
       columns: [t.branchId, t.tenantId],
@@ -107,6 +109,8 @@ export const services = pgTable(
   },
   (t) => [
     index('services_tenant_idx').on(t.tenantId),
+    // Composite target for FKs from the operations domain.
+    unique('services_id_tenant_uq').on(t.id, t.tenantId),
     // Composite FK: a service's branch must belong to the same tenant.
     foreignKey({
       columns: [t.branchId, t.tenantId],

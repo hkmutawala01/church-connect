@@ -4,10 +4,6 @@ import { PortalShell, type PortalNavItem } from '@/components/portal-shell';
 
 export const metadata = { title: 'Administration' };
 
-const NAV: PortalNavItem[] = [
-  { href: '/admin', label: 'Dashboard', icon: 'dashboard' },
-];
-
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
   const session = await getServerSession();
   if (!session) redirect('/login?next=/admin');
@@ -22,6 +18,21 @@ export default async function AdminLayout({ children }: { children: React.ReactN
     redirect('/login?denied=admin');
   }
 
+  // Navigation is derived from verified permissions — users only ever see
+  // modules they are allowed to open.
+  const allNav: (PortalNavItem & { permission: string })[] = [
+    { href: '/admin', label: 'Dashboard', icon: 'dashboard', permission: '' },
+    { href: '/admin/members', label: 'Members', icon: 'members', permission: 'members:read' },
+    { href: '/admin/families', label: 'Families', icon: 'welfare', permission: 'families:read' },
+    { href: '/admin/visitors', label: 'Visitors', icon: 'tickets', permission: 'visitors:read' },
+    { href: '/admin/attendance', label: 'Attendance', icon: 'attendance', permission: 'attendance:read' },
+    { href: '/admin/ministries', label: 'Ministries', icon: 'settings', permission: 'ministries:read' },
+    { href: '/admin/groups', label: 'Small groups', icon: 'discipleship', permission: 'groups:read' },
+    { href: '/admin/events', label: 'Events', icon: 'events', permission: 'events:read' },
+    { href: '/admin/volunteers', label: 'Volunteers', icon: 'users', permission: 'volunteers:read' },
+  ];
+  const nav = allNav.filter((item) => !item.permission || permissions.includes(item.permission));
+
   return (
     <PortalShell
       variant="admin"
@@ -29,7 +40,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
       tenantName={session.membership?.tenant.name ?? null}
       userName={session.user.name}
       userEmail={session.user.email}
-      nav={NAV}
+      nav={nav}
     >
       {children}
     </PortalShell>
