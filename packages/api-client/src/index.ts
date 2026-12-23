@@ -65,6 +65,7 @@ export interface PublicTenantInfo {
     endTime: string | null;
     location: string | null;
     branchId: string | null;
+    isActive: boolean;
   }[];
 }
 
@@ -72,13 +73,18 @@ export function createApiClient(options: ApiClientOptions) {
   const { baseUrl, getAccessToken, onTokens, fetchImpl = fetch, headers } = options;
 
   async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
-    const url = new URL(`${baseUrl}${path}`, 'http://local.invalid');
+    const absolute = /^https?:\/\//.test(baseUrl);
+    const url = absolute
+      ? new URL(`${baseUrl}${path}`)
+      : new URL(`${baseUrl}${path}`, 'http://local.invalid');
     if (opts.query) {
       for (const [key, value] of Object.entries(opts.query)) {
         if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
       }
     }
-    const finalUrl = url.pathname + url.search;
+    // Absolute base (server-side / native) keeps the full URL; relative base
+    // (browser, same-origin) uses path + query only.
+    const finalUrl = absolute ? url.toString() : url.pathname + url.search;
 
     const init: RequestInit = {
       method: opts.method ?? 'GET',
@@ -150,6 +156,23 @@ export function createApiClient(options: ApiClientOptions) {
       tenant: (slug: string) => request<PublicTenantInfo>(`/public/tenant/${slug}`),
     },
 
+    dashboard: {
+      summary: () =>
+        request<{
+          members: {
+            total: number;
+            byStatus: Record<string, number>;
+            newLast30Days: number;
+            recent: { id: string; name: string; status: string; joinedAt: string | null; branchName: string | null }[];
+          };
+          branches: { total: number };
+          services: {
+            total: number;
+            upcoming: { id: string; name: string; dayOfWeek: number; startTime: string; branchName: string | null }[];
+          };
+        }>('/dashboard/summary'),
+    },
+
     platform: {
       overview: () =>
         request<{
@@ -161,6 +184,9 @@ export function createApiClient(options: ApiClientOptions) {
         request<
           PaginatedResult<
             TenantSummary & {
+              timezone: string;
+              currency: string;
+              country: string | null;
               subscription: { plan: string; status: string } | null;
               memberCount: number;
               branchCount: number;

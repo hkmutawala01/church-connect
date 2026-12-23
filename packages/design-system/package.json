@@ -1,0 +1,17 @@
+{
+  "name": "@church-connect/design-system",
+  "version": "0.1.0",
+  "private": true,
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": "./dist/index.js",
+    "./tokens.css": "./tokens.css"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "watch": "tsc -b --watch --preserveWatchOutput",
+    "typecheck": "tsc -b",
+    "test": "echo '(no tests)'"
+  }
+}

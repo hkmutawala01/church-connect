@@ -1,0 +1,252 @@
+'use client';
+
+import { useEffect, useMemo, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { ChevronRight, Church, Loader2 } from 'lucide-react';
+import { Button, Card, FormField, Input, Badge } from '@church-connect/ui';
+import { browserApi } from '@/lib/api';
+import type { AuthSession, MembershipInfo } from '@church-connect/types';
+
+interface DemoAccount {
+  email: string;
+  name: string;
+  isPlatformUser: boolean;
+  roles: { name: string; key: string; tenant: string | null }[];
+}
+
+export function LoginForm() {
+  const router = useRouter();
+  const params = useSearchParams();
+  const api = useMemo(() => browserApi(), []);
+
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [memberships, setMemberships] = useState<MembershipInfo[] | null>(null);
+  const [demoAccounts, setDemoAccounts] = useState<DemoAccount[]>([]);
+
+  useEffect(() => {
+    api.public
+      .tenants()
+      .then(() => fetch('/api/v1/dev/demo-accounts'))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => data?.items && setDemoAccounts(data.items))
+      .catch(() => undefined);
+  }, [api]);
+
+  function destinationFor(session: AuthSession): string {
+    const next = params.get('next');
+    if (next && next.startsWith('/')) return next;
+    if (session.user.isPlatformUser && !session.membership) return '/platform';
+    const roleKey = session.membership?.role?.key;
+    const permissions = session.permissions ?? [];
+    if (roleKey === 'church_owner') return '/admin';
+    if (permissions.includes('pastoral:read')) return '/pastor';
+    if (
+      permissions.includes('members:read') ||
+      permissions.includes('settings:read') ||
+      permissions.includes('attendance:write')
+    ) {
+      return '/admin';
+    }
+    return '/login?member=1';
+  }
+
+  async function completeLogin(pending: MembershipInfo[]) {
+    if (pending.length === 1) {
+      const { session } = await api.auth.selectTenant({ tenantId: pending[0].tenant.id });
+      router.push(destinationFor(session));
+      router.refresh();
+      return;
+    }
+    setMemberships(pending);
+  }
+
+  async function handleSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    setError(null);
+    setBusy(true);
+    try {
+      const result = await api.auth.login({ email, password });
+      if (!result.memberships.length) {
+        if (result.user.isPlatformUser) {
+          router.push('/platform');
+          router.refresh();
+        } else {
+          setError('This account is not yet a member of any church.');
+        }
+        return;
+      }
+      await completeLogin(result.memberships);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Sign in failed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function pickTenant(tenantId: string) {
+    setError(null);
+    setBusy(true);
+    try {
+      const { session } = await api.auth.selectTenant({ tenantId });
+      router.push(destinationFor(session));
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not select church.');
+      setBusy(false);
+    }
+  }
+
+  async function useDemo(account: DemoAccount) {
+    setEmail(account.email);
+    setPassword('Demo!1234');
+    setError(null);
+    setBusy(true);
+    try {
+      const result = await api.auth.login({ email: account.email, password: 'Demo!1234' });
+      if (!result.memberships.length) {
+        router.push('/platform');
+        router.refresh();
+        return;
+      }
+      await completeLogin(result.memberships);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Sign in failed.');
+      setBusy(false);
+    }
+  }
+
+  if (params.get('member') === '1') {
+    return (
+      <Card className="p-8 max-w-md w-full text-center">
+        <div className="w-12 h-12 mx-auto rounded-full bg-brand/10 text-brand flex items-center justify-center">
+          <Church size={22} />
+        </div>
+        <h1 className="mt-4 font-heading text-xl font-semibold">You are signed in</h1>
+        <p className="mt-2 text-sm text-[var(--cc-text-muted)]">
+          Member experiences live in the Church Connect mobile app (Android and iOS). Staff
+          portals continue below.
+        </p>
+        <a href="/login" className="mt-5 inline-block text-sm font-medium text-brand hover:underline">
+          Back to sign in
+        </a>
+      </Card>
+    );
+  }
+
+  if (memberships) {
+    return (
+      <Card className="p-8 max-w-md w-full">
+        <h1 className="font-heading text-xl font-semibold">Select your church</h1>
+        <p className="mt-1 text-sm text-[var(--cc-text-muted)]">
+          Your account belongs to more than one church.
+        </p>
+        <ul className="mt-5 space-y-2">
+          {memberships.map((membership) => (
+            <li key={membership.tenant.id}>
+              <button
+                onClick={() => pickTenant(membership.tenant.id)}
+                disabled={busy}
+                className="w-full flex items-center justify-between px-4 py-3 rounded-[var(--cc-radius)] border border-[var(--cc-border)] hover:border-brand hover:bg-brand/5 transition text-left disabled:opacity-50"
+              >
+                <span>
+                  <span className="font-medium text-[var(--cc-text)]">{membership.tenant.name}</span>
+                  <span className="block text-xs text-[var(--cc-text-muted)]">
+                    {membership.role?.name ?? 'Member'}
+                  </span>
+                </span>
+                <ChevronRight size={16} className="text-[var(--cc-text-subtle)]" />
+              </button>
+            </li>
+          ))}
+        </ul>
+        {error ? <p className="mt-4 text-sm text-[var(--cc-danger)]">{error}</p> : null}
+      </Card>
+    );
+  }
+
+  return (
+    <Card className="p-8 max-w-md w-full">
+      <div className="flex items-center gap-3">
+        <span className="w-10 h-10 rounded-full bg-brand text-accent flex items-center justify-center font-heading font-bold">C</span>
+        <div>
+          <h1 className="font-heading text-xl font-semibold">Church Connect</h1>
+          <p className="text-xs text-[var(--cc-text-muted)]">Sign in to your church workspace</p>
+        </div>
+      </div>
+
+      <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+        <FormField label="Email" htmlFor="email">
+          <Input
+            id="email"
+            type="email"
+            autoComplete="email"
+            required
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="you@church.org"
+          />
+        </FormField>
+        <FormField label="Password" htmlFor="password">
+          <Input
+            id="password"
+            type="password"
+            autoComplete="current-password"
+            required
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="••••••••"
+          />
+        </FormField>
+        {error ? <p className="text-sm text-[var(--cc-danger)]">{error}</p> : null}
+        <Button type="submit" block disabled={busy}>
+          {busy ? <Loader2 size={16} className="animate-spin" /> : null}
+          {busy ? 'Signing in…' : 'Sign in'}
+        </Button>
+      </form>
+
+      <p className="mt-4 text-center text-sm text-[var(--cc-text-muted)]">
+        New here?{' '}
+        <a href="/register" className="font-medium text-brand hover:underline">
+          Create an account
+        </a>
+      </p>
+
+      {demoAccounts.length > 0 ? (
+        <div className="mt-6 pt-5 border-t border-[var(--cc-border)]">
+          <p className="text-xs font-semibold uppercase tracking-wide text-[var(--cc-text-subtle)]">
+            Demo accounts (demo mode)
+          </p>
+          <div className="mt-3 grid gap-1.5">
+            {demoAccounts.slice(0, 9).map((account) => (
+              <button
+                key={account.email}
+                onClick={() => useDemo(account)}
+                disabled={busy}
+                className="flex items-center justify-between gap-3 px-3 py-2 rounded-[var(--cc-radius-sm)] text-left hover:bg-[var(--cc-surface-muted)] transition disabled:opacity-50"
+              >
+                <span className="min-w-0">
+                  <span className="text-sm font-medium text-[var(--cc-text)] block truncate">
+                    {account.name}
+                  </span>
+                  <span className="text-xs text-[var(--cc-text-muted)] block truncate">
+                    {account.email}
+                  </span>
+                </span>
+                <Badge tone={account.isPlatformUser ? 'brand' : 'neutral'}>
+                  {account.roles[0]
+                    ? account.roles[0].tenant
+                      ? `${account.roles[0].name}`
+                      : 'Platform'
+                    : '—'}
+                </Badge>
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+    </Card>
+  );
+}

@@ -1,0 +1,33 @@
+@import 'tailwindcss';
+@import '@church-connect/design-system/tokens.css';
+
+/* Scan the shared UI package for class names (it ships compiled JS). */
+@source '../../../../packages/ui/src';
+
+/*
+ * Semantic brand tokens mapped onto the tenant-overridable custom
+ * properties, so `bg-brand`, `text-accent` etc. always reflect the active
+ * church's branding without any code change.
+ */
+@theme inline {
+  --color-brand: var(--tenant-primary, #14213d);
+  --color-brand-2: var(--tenant-secondary, #1d3557);
+  --color-accent: var(--tenant-accent, #fca311);
+  --font-heading: Georgia, 'Times New Roman', serif;
+}
+
+:root {
+  --tenant-primary: #14213d;
+  --tenant-secondary: #1d3557;
+  --tenant-accent: #fca311;
+}
+
+body {
+  background: var(--cc-bg);
+  color: var(--cc-text);
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
+
+.font-heading {
+  font-family: var(--font-heading);
+}

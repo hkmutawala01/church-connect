@@ -9,6 +9,7 @@ import { AuthModule } from './modules/auth/auth.module';
 import { PublicModule } from './modules/public/public.module';
 import { PlatformModule } from './modules/platform/platform.module';
 import { DevModule } from './modules/dev/dev.module';
+import { DashboardModule } from './modules/dashboard/dashboard.module';
 
 @Module({
   imports: [
@@ -18,6 +19,7 @@ import { DevModule } from './modules/dev/dev.module';
     PublicModule,
     PlatformModule,
     DevModule,
+    DashboardModule,
   ],
   providers: [
     // Execution order: authenticate → resolve scope (tenant/platform) →

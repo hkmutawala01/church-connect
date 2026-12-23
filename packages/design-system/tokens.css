@@ -1,0 +1,42 @@
+/*
+ * Church Connect design tokens.
+ *
+ * The platform ships a default palette (deep navy, white, warm gold — the
+ * product's own identity) while every TENANT can override its brand through
+ * the --tenant-* custom properties (set at runtime from tenant_branding).
+ * Components reference semantic tokens only; brands never require code
+ * changes.
+ */
+:root {
+  /* Platform default brand (overridden per tenant at runtime). */
+  --tenant-primary: #14213d;
+  --tenant-secondary: #1d3557;
+  --tenant-accent: #fca311;
+
+  /* Neutral scale. */
+  --cc-bg: #f7f8fa;
+  --cc-surface: #ffffff;
+  --cc-surface-muted: #f1f3f7;
+  --cc-border: #e4e7ee;
+  --cc-text: #1a2233;
+  --cc-text-muted: #5c6779;
+  --cc-text-subtle: #8a93a6;
+
+  /* Status colors. */
+  --cc-success: #15803d;
+  --cc-success-bg: #ecfdf3;
+  --cc-warning: #b45309;
+  --cc-warning-bg: #fff8eb;
+  --cc-danger: #b91c1c;
+  --cc-danger-bg: #fef2f2;
+  --cc-info: #1d4ed8;
+  --cc-info-bg: #eff6ff;
+
+  /* Radii, shadows, spacing rhythm. */
+  --cc-radius-sm: 6px;
+  --cc-radius: 10px;
+  --cc-radius-lg: 16px;
+  --cc-shadow-sm: 0 1px 2px rgb(16 24 40 / 0.06);
+  --cc-shadow: 0 4px 16px rgb(16 24 40 / 0.08);
+  --cc-shadow-lg: 0 12px 40px rgb(16 24 40 / 0.14);
+}
