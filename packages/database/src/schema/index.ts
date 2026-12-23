@@ -5,3 +5,4 @@ export * from './operations';
 export * from './finance';
 export * from './care';
 export * from './digital';
+export * from './automations';

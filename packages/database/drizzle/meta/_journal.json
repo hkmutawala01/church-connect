@@ -43,6 +43,13 @@
       "when": 1798300000000,
       "tag": "0005_mfa",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798400000000,
+      "tag": "0006_automation_rules",
+      "breakpoints": true
     }
   ]
 }

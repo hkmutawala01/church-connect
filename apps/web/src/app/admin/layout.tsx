@@ -1,6 +1,7 @@
 import { redirect } from 'next/navigation';
 import { getServerSession } from '@/lib/session';
 import { PortalShell, type PortalNavItem } from '@/components/portal-shell';
+import { AssistantPanel } from './assistant-panel';
 
 export const metadata = { title: 'Administration' };
 
@@ -36,6 +37,8 @@ export default async function AdminLayout({ children }: { children: React.ReactN
     { href: '/admin/worship', label: 'Worship', icon: 'worship', permission: 'worship:read' },
     { href: '/admin/comms', label: 'Communication', icon: 'prayer', permission: 'comms:read' },
     { href: '/admin/analytics', label: 'Analytics', icon: 'reports', permission: 'members:read' },
+    { href: '/admin/automations', label: 'Automations', icon: 'settings', permission: 'settings:read' },
+    { href: '/admin/branches', label: 'Branches', icon: 'members', permission: 'members:read' },
     { href: '/admin/giving', label: 'Giving', icon: 'giving', permission: 'giving:read' },
     { href: '/admin/finance', label: 'Finance', icon: 'finance', permission: 'accounting:read' },
   ];
@@ -51,6 +54,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
       nav={nav}
     >
       {children}
+        <AssistantPanel />
     </PortalShell>
   );
 }

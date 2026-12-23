@@ -126,6 +126,36 @@ export function createApiClient(options: ApiClientOptions) {
   return {
     request,
 
+    automations: {
+      listRules: () =>
+        request<{
+          items: {
+            id: string; name: string; trigger: string; params: Record<string, unknown>;
+            recipients: string; title: string; body: string; enabled: boolean;
+            lastRunAt: string | null; notificationsCreated: number; createdAt: string;
+          }[];
+        }>('/automations/rules'),
+      createRule: (input: { name: string; trigger: string; params?: Record<string, unknown>; recipients?: string; title: string; body: string; enabled?: boolean }) =>
+        request<{ id: string }>('/automations/rules', { method: 'POST', body: input }),
+      updateRule: (id: string, patch: { name?: string; title?: string; body?: string; recipients?: string; params?: Record<string, unknown>; enabled?: boolean }) =>
+        request<{ id: string }>(`/automations/rules/${id}`, { method: 'PATCH', body: patch }),
+      deleteRule: (id: string) =>
+        request<{ ok: true }>(`/automations/rules/${id}`, { method: 'DELETE' }),
+    },
+
+    insights: {
+      branches: () =>
+        request<{
+          items: { id: string; name: string; isMain: boolean; members: number; newMembers30d: number; attendance8w: number; giving30d: number }[];
+          currency: string;
+        }>('/analytics/branches'),
+      ask: (question: string) =>
+        request<{ answer: string; intent: string; permission: string | null; denied: boolean; data?: Record<string, unknown> }>(
+          '/assistant/ask',
+          { method: 'POST', body: { question } },
+        ),
+    },
+
     auth: {
       register: (input: { email: string; password: string; firstName: string; lastName: string; phone?: string }) =>
         request<{ user: AuthSession['user']; tokens: AuthTokens }>('/auth/register', {

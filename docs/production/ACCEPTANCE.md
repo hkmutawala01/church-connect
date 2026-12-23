@@ -74,3 +74,13 @@ deletion workflow, audit trail) they rely on.
   API-level integration suites cover the same journeys headlessly.
 - An independent penetration test has not been performed; it remains a
   release gate for real data.
+
+
+## R2c/R3 acceptance evidence (latest)
+
+- `pnpm --filter @church-connect/api test` → 59/59 green (41 baseline + 7 MFA + 8 push + 3 R3 suites).
+- MFA: enroll → activate → challenge login → code login → backup-code single use → 5/5min lockout → disable, all asserted against the real app + DB (test/auth-mfa.test.ts).
+- Push: registry RLS, no cross-account takeover, campaign fan-out with stubbed relay asserting title/body-only payloads, DeviceNotRegistered purge + audit (test/push-devices.test.ts).
+- Automations: rule CRUD + idempotent evaluateRule on a real overdue follow-up (test/automations-insights.test.ts).
+- Assistant: permitted question answered from live data; giving question REFUSED for a branch pastor with the exact permission name; members 403 at the route.
+- Playwright specs provided but NOT executed here (needs `npx playwright install chromium` + running stack).

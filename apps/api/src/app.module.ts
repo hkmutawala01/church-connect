@@ -15,6 +15,8 @@ import { FinanceModule } from './modules/finance/finance.module';
 import { CareModule } from './modules/care/care.module';
 import { MeModule } from './modules/me/me.module';
 import { AnalyticsModule } from './modules/analytics/analytics.module';
+import { AutomationsModule } from './modules/automations/automations.module';
+import { InsightsModule } from './modules/insights/insights.module';
 import { DigitalModule } from './modules/digital/digital.module';
 
 @Module({
@@ -32,6 +34,8 @@ import { DigitalModule } from './modules/digital/digital.module';
     MeModule,
     AnalyticsModule,
     DigitalModule,
+    AutomationsModule,
+    InsightsModule,
   ],
   providers: [
     // Execution order: authenticate → resolve scope (tenant/platform) →

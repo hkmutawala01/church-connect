@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { AutomationsModule } from '../automations/automations.module';
 import {
   CommsController,
   DiscipleshipController,
@@ -14,6 +15,7 @@ import { WorshipService } from './worship.service';
 
 /** Digital ministry: sermons & media, discipleship, communication, worship, jobs, push. */
 @Module({
+  imports: [AutomationsModule],
   controllers: [SermonsController, MediaController, DiscipleshipController, CommsController, WorshipController],
   providers: [
     DigitalService,

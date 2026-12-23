@@ -171,3 +171,16 @@ Legend: **Implemented** (works end-to-end) · **Partial** (core path works, gaps
 | Live payment gateway credentials & callback testing | Pending configuration (simulated provider in development) |
 | Backup + restore drill | Pending |
 | Church governance sign-off (roles, financial authority) | Pending |
+
+
+## R2c + R3 status (latest)
+
+**Shipped and tested (59 API tests green):**
+- TOTP MFA (RFC 6238, encrypted secrets, backup codes, brute-force lockout) on web + mobile + API.
+- Expo push notifications: device registry (`POST/GET/DELETE /me/devices`), injectable relay, campaign + automation fan-out (title/body only), dead-token purge. Set `EXPO_PUSH_ACCESS_TOKEN` to enable live delivery; without it pushes are honestly skipped.
+- Automations rules engine: `automation_rules` (tenant RLS), triggers `visitor_followups_overdue | giving_lapsed | pastoral_case_stale`, recipients owner/assigned/pastors, daily idempotent runs + device push; built-in default rule preserved when none configured.
+- Branch analytics: `GET /analytics/branches` + `/admin/branches` comparison page.
+- Permission-aware assistant: `POST /assistant/ask` — deterministic intent catalog, each gated by the caller's own permission set; refuses with the exact permission name. Admin portal gets a floating panel.
+- Playwright E2E specs (`apps/web/e2e/portal.spec.ts` + config) — provided; run against the local stack after `npx playwright install chromium`.
+
+**Not done in this pass:** live browser E2E run and screenshot pass (step budget); no MFA on the demo accounts by default.

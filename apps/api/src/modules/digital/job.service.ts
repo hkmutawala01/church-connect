@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModul
 import { and, desc, eq, isNotNull, lt, sql } from 'drizzle-orm';
 import {
   type Db,
+  automationRules,
   jobs,
   members,
   messageCampaigns,
@@ -15,6 +16,7 @@ import {
   visitorFollowups,
 } from '@church-connect/database';
 import { DB } from '../../common/tokens';
+import { AutomationService } from '../automations/automations.service';
 import { PushService } from './push.service';
 
 /**
@@ -31,6 +33,7 @@ export class JobService implements OnModuleInit, OnModuleDestroy {
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly push: PushService,
+    private readonly automations: AutomationService,
   ) {}
 
   onModuleInit(): void {
@@ -158,82 +161,53 @@ export class JobService implements OnModuleInit, OnModuleDestroy {
     );
 
     for (const tenant of tenantRows) {
-      // Populated inside the tenant transaction; the push fan-out runs AFTER
-      // it commits so device delivery never depends on an open transaction.
+      // Rule-driven (R3): every enabled automation rule the tenant
+      // configured, evaluated in the tenant's own context. When a church has
+      // no rules yet, the built-in default (pre-R3 behaviour) still runs:
+      // overdue visitor follow-ups to the church owner.
       let pushTargets: string[] = [];
-      let overdueCount = 0;
       await runAsTenant(this.db, tenant.id, async (tx) => {
-        // Rule 1: overdue visitor follow-ups.
-        const overdue = await tx
-          .select({ id: visitorFollowups.id, assignedToMemberId: visitorFollowups.assignedToMemberId })
-          .from(visitorFollowups)
-          .where(
-            and(
-              eq(visitorFollowups.status, 'pending'),
-              isNotNull(visitorFollowups.dueAt),
-              lt(visitorFollowups.dueAt, today),
-            ),
-          );
-        if (overdue.length === 0) return;
+        const rules = await tx
+          .select()
+          .from(automationRules)
+          .where(and(eq(automationRules.tenantId, tenant.id), eq(automationRules.enabled, true)));
 
-        // Church owner's member record receives the daily digest.
-        const [ownerMembership] = await tx
-          .select({ userId: tenantMemberships.userId })
-          .from(tenantMemberships)
-          .where(and(eq(tenantMemberships.tenantId, tenant.id), eq(tenantMemberships.isOwner, true)))
-          .limit(1);
-        let ownerMemberId: string | null = null;
-        if (ownerMembership) {
-          const [ownerMember] = await tx
-            .select({ id: members.id })
-            .from(members)
-            .where(and(eq(members.tenantId, tenant.id), eq(members.userId, ownerMembership.userId)))
-            .limit(1);
-          ownerMemberId = ownerMember?.id ?? null;
+        const active = rules.length > 0
+          ? rules.map((rule) => ({
+              id: rule.id,
+              trigger: rule.trigger,
+              params: rule.params,
+              recipients: rule.recipients,
+              title: rule.title,
+              body: rule.body,
+            }))
+          : [
+              {
+                id: 'builtin-visitor-followups',
+                trigger: 'visitor_followups_overdue',
+                params: {},
+                recipients: 'owner',
+                title: 'Follow-ups need attention',
+                body: '{count} visitor follow-up(s) are overdue at ' + tenant.name + '. Open Visitors to catch up.',
+              },
+            ];
+
+        const notified = new Set<string>();
+        for (const rule of active) {
+          const result = await this.automations.evaluateRule(tx as never, tenant.id, rule);
+          for (const memberId of result.notified) notified.add(memberId);
         }
-
-        const targets = new Set<string>(
-          [...overdue.map((f) => f.assignedToMemberId).filter((id): id is string => Boolean(id)), ownerMemberId].filter(
-            (id): id is string => Boolean(id),
-          ),
-        );
-
-        for (const memberId of targets) {
-          // Idempotency guard: one digest per member per day.
-          const already = await tx
-            .select({ id: notifications.id })
-            .from(notifications)
-            .where(
-              and(
-                eq(notifications.memberId, memberId),
-                eq(notifications.type, 'automation.overdue_followups'),
-                sql`${notifications.createdAt}::date = ${today}::date`,
-              ),
-            )
-            .limit(1);
-          if (already.length > 0) continue;
-
-          await tx.insert(notifications).values({
-            tenantId: tenant.id,
-            memberId,
-            type: 'automation.overdue_followups',
-            title: 'Follow-ups need attention',
-            body: `${overdue.length} visitor follow-up${overdue.length === 1 ? ' is' : 's are'} overdue at ${tenant.name}. Open Visitors to catch up.`,
-          });
-        }
-
-        pushTargets = [...targets];
-        overdueCount = overdue.length;
+        pushTargets = [...notified];
       });
 
-      // Device push for the same digest (title/body only — never
+      // Device push for the same digests (title/body only — never
       // confidential content). Best-effort: never fails the job.
       if (pushTargets.length > 0) {
         await this.push
           .deliverToMembers(tenant.id, pushTargets, {
-            title: 'Follow-ups need attention',
-            body: `${overdueCount} visitor follow-up${overdueCount === 1 ? ' is' : 's are'} overdue at ${tenant.name}.`,
-            data: { kind: 'automation', type: 'overdue_followups' },
+            title: 'Daily digest — Church Connect',
+            body: 'You have automation notifications to review.',
+            data: { kind: 'automation', type: 'daily_digest' },
           })
           .catch((error) =>
             this.logger.warn(`push fan-out failed for tenant ${tenant.id}: ${String(error)}`),
