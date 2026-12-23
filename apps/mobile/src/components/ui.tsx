@@ -21,7 +21,7 @@ export function Screen({ children, style }: { children: React.ReactNode; style?:
     <ScrollView
       style={styles.screen}
       contentContainerStyle={[styles.screenContent, style]}
-      refreshControl={<RefreshControl tintColor={palette.navy} />}
+      refreshControl={<RefreshControl refreshing={false} tintColor={palette.navy} />}
     >
       {children}
     </ScrollView>

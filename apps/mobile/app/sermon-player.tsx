@@ -29,16 +29,18 @@ export default function SermonPlayer() {
     try {
       if (!soundRef.current) {
         setStatus('loading');
-        await Audio.setAudioModeAsync({ playsInSilentMode: true });
+        await Audio.setAudioModeAsync({ playsInSilentModeIOS: true });
         const { sound } = await Audio.Sound.createAsync(
           { uri: params.audioUrl },
           { shouldPlay: true },
           (playback) => {
-            setPlaying(playback.isPlaying);
-            if (playback.isLoaded) {
-              setPosition(playback.positionMillis ?? 0);
-              setDuration(playback.durationMillis ?? 0);
+            if (!playback.isLoaded) {
+              setPlaying(false);
+              return;
             }
+            setPlaying(playback.isPlaying);
+            setPosition(playback.positionMillis ?? 0);
+            setDuration(playback.durationMillis ?? 0);
           },
         );
         soundRef.current = sound;

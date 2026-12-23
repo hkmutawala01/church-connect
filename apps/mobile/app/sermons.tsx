@@ -3,7 +3,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useAuth } from '../src/lib/auth';
 import { API_BASE_URL } from '../src/lib/api';
-import { cacheGet, cachePut } from '../src/lib/offline';
+import { cacheGet, cachePut, scopedKey } from '../src/lib/offline';
 import { AppCard, Badge, EmptyState, ErrorBanner, ListRow, Screen } from '../src/components/ui';
 import { palette, spacing, typography } from '../src/lib/theme';
 
@@ -32,13 +32,14 @@ export default function Sermons() {
       setError('No church selected.');
       return;
     }
+    const cacheKey = scopedKey(session, `sermons.${slug}`);
     try {
       const result = await api.public.tenantSermons(slug);
       setSermons(result.items);
       setOffline(false);
-      await cachePut(`sermons.${slug}`, result.items);
+      await cachePut(cacheKey, result.items);
     } catch {
-      const cached = await cacheGet<SermonItem[]>(`sermons.${slug}`);
+      const cached = await cacheGet<SermonItem[]>(cacheKey);
       if (cached) {
         setSermons(cached);
         setOffline(true);
@@ -46,7 +47,7 @@ export default function Sermons() {
         setError('Could not load sermons.');
       }
     }
-  }, [api, session?.tenantSlug]);
+  }, [api, session]);
 
   useEffect(() => {
     void load();

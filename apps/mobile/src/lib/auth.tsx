@@ -9,6 +9,7 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import type { ApiClient } from '@church-connect/api-client';
 import { createMobileApi, primeToken } from './api';
+import { cacheClearAll } from './offline';
 import {
   clearAll,
   getRefreshToken,
@@ -100,12 +101,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return nextStatus;
   }
 
-  async function signIn(email: string, password: string) {
+  async function signIn(email: string, password: string): Promise<'needsChurch' | 'ready'> {
     const result = await api.auth.login({ email, password });
     return persistFromLogin(result.user, result.memberships);
   }
 
-  async function register(input: { email: string; password: string; firstName: string; lastName: string; phone?: string }) {
+  async function register(input: { email: string; password: string; firstName: string; lastName: string; phone?: string }): Promise<'needsChurch'> {
     const result = await api.auth.register(input);
     // New accounts have no church membership yet: they must join via their
     // church's invitation, or select from the directory if the church allows
@@ -126,7 +127,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return 'needsChurch';
   }
 
-  async function selectChurch(tenantId: string) {
+  async function selectChurch(tenantId: string): Promise<void> {
     await api.auth.selectTenant({ tenantId });
     const session = await api.auth.me();
     const slug = session.membership?.tenant.slug ?? null;
@@ -164,6 +165,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // Server-side session may already be gone — local wipe still happens.
     }
     await clearAll();
+    // The offline cache holds tenant-scoped content (announcements, events,
+    // sermons). On a shared device it must never outlive the session.
+    await cacheClearAll().catch(() => undefined);
     setSession(null);
     setStatus('signedOut');
   }

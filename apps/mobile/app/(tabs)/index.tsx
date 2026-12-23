@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useAuth } from '../../src/lib/auth';
-import { cacheGet, cachePut } from '../../src/lib/offline';
+import { cacheGet, cachePut, scopedKey } from '../../src/lib/offline';
 import { AppCard, Badge, EmptyState, ErrorBanner, ListRow, Screen, SectionTitle } from '../../src/components/ui';
 import { palette, spacing, typography } from '../../src/lib/theme';
 
@@ -22,13 +22,14 @@ export default function Home() {
   const [error, setError] = useState('');
 
   const load = useCallback(async () => {
+    const cacheKey = scopedKey(session, 'home.summary');
     try {
       const data = await api.me.summary();
       setSummary(data);
       setOffline(false);
-      await cachePut('home.summary', data);
+      await cachePut(cacheKey, data);
     } catch {
-      const cached = await cacheGet<Summary>('home.summary');
+      const cached = await cacheGet<Summary>(cacheKey);
       if (cached) {
         setSummary(cached);
         setOffline(true);
@@ -36,7 +37,7 @@ export default function Home() {
         setError('Could not load your church home.');
       }
     }
-  }, [api]);
+  }, [api, session]);
 
   useEffect(() => {
     void load();
