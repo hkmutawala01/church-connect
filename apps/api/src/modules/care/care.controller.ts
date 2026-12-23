@@ -66,19 +66,14 @@ const childCreateSchema = z.object({
 });
 
 /**
- * Secure checkout: at least one pickup identifier is required; the service
- * refuses the release unless the collector resolves to a VERIFIED authorized
- * pickup or a recorded guardian.
+ * Secure checkout: the collector must PRESENT the one-time pickup code that
+ * was issued to the guardian at check-in. Name/phone/member knowledge is
+ * not authorization — `collectedByName` is an informational audit label only.
  */
-const childCheckoutSchema = z
-  .object({
-    pickupMemberId: uuidSchema.optional(),
-    pickupName: z.string().trim().min(2).max(120).optional(),
-    pickupPhone: z.string().trim().min(9).max(20).optional(),
-  })
-  .refine((v) => v.pickupMemberId || v.pickupName || v.pickupPhone, {
-    message: 'Provide pickupMemberId, pickupName or pickupPhone.',
-  });
+const childCheckoutSchema = z.object({
+  pickupCode: z.string().regex(/^\d{6}$/, 'Pickup code must be the 6 digits given to the guardian at check-in.'),
+  collectedByName: z.string().trim().min(2).max(120).optional(),
+});
 
 /** Emergency override — separate children:override permission, reason mandatory. */
 const childCheckoutOverrideSchema = z.object({
@@ -297,15 +292,16 @@ export class ChildrenController {
   }
 
   /**
-   * Secure checkout: the collector must resolve to a VERIFIED authorized
-   * pickup or recorded guardian — a typed name alone is never proof.
+   * Secure checkout: possession of the one-time pickup CODE (issued to the
+   * guardian at check-in) is the only authorization. A typed name or phone
+   * number — even a perfectly matching one — is never proof.
    */
   @Patch('checkins/:id/checkout')
   @RequirePermissions('children:write')
   async checkout(
     @CurrentContext() ctx: TenantRequestContext,
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(childCheckoutSchema)) body: { pickupMemberId?: string; pickupName?: string; pickupPhone?: string },
+    @Body(new ZodValidationPipe(childCheckoutSchema)) body: { pickupCode: string; collectedByName?: string },
   ) {
     return this.childrenService.checkout(ctx.tenantId!, ctx.userId, id, body);
   }

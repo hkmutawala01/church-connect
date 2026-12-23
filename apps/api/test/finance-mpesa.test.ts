@@ -5,16 +5,22 @@
  *   - finance endpoints require their explicit permissions;
  *   - a member-initiated M-Pesa gift starts PENDING with no receipt and no
  *     ledger entry;
- *   - ONLY a confirmed callback completes the donation, issues exactly ONE
+ *   - ONLY a CONFIRMED payment completes the donation, issues exactly ONE
  *     receipt and posts ONE balanced journal entry;
- *   - replayed callbacks are idempotent;
- *   - amount mismatches and cancellations fail safely (no ledger entry);
+ *   - in LIVE mode a success callback alone is NOT proof: the claim is
+ *     independently re-verified against Daraja's transaction-status query
+ *     (forged / denied / unverifiable claims complete nothing — audit C1);
+ *   - the Safaricom callback IP allowlist rejects non-Safaricom sources;
+ *   - reversals post append-only mirror entries and are idempotent (H2);
+ *   - replayed callbacks are idempotent; amount mismatches and
+ *     cancellations fail safely (no ledger entry);
  *   - reconciliation reporting works.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { authed, bootApp, loginAs, ownerPool, testTenants } from './harness';
+import { DarajaClient, DarajaError } from '../src/modules/finance/daraja.client';
 
 let app: INestApplication;
 let tenants: { hkm: string; lwc: string };
@@ -60,7 +66,7 @@ async function donationState(donationId: string) {
 }
 
 /** Build a Daraja-style STK callback body. */
-function darajaCallback(checkoutRequestId: string, opts: { resultCode?: number; amount?: number; desc?: string } = {}) {
+function darajaCallback(checkoutRequestId: string, opts: { resultCode?: number; amount?: number; desc?: string; receipt?: string; omitMetadata?: boolean } = {}) {
   return {
     Body: {
       stkCallback: {
@@ -68,16 +74,50 @@ function darajaCallback(checkoutRequestId: string, opts: { resultCode?: number; 
         CheckoutRequestID: checkoutRequestId,
         ResultCode: opts.resultCode ?? 0,
         ResultDesc: opts.desc ?? 'The service request is processed successfully.',
-        CallbackMetadata: {
-          Item: [
-            { Name: 'Amount', Value: opts.amount ?? 500 },
-            { Name: 'MpesaReceiptNumber', Value: 'NLJ7X61XYZ' },
-            { Name: 'PhoneNumber', Value: 254712345678 },
-          ],
-        },
+        CallbackMetadata: opts.omitMetadata
+          ? undefined
+          : {
+              Item: [
+                { Name: 'Amount', Value: opts.amount ?? 500 },
+                { Name: 'MpesaReceiptNumber', Value: opts.receipt ?? 'NLJ7X61XYZ' },
+                { Name: 'PhoneNumber', Value: 254712345678 },
+              ],
+            },
       },
     },
   };
+}
+
+/** Stubbed LIVE-mode Daraja client: controllable query results, records calls. */
+class FakeDaraja {
+  shortcode = '174379';
+  private pushCounter = 0;
+  queries: string[] = [];
+  stkQueryResult: { resultCode: string; resultDesc: string; mpesaReceiptNumber?: string } | Error = {
+    resultCode: '0',
+    resultDesc: 'The service request processed successfully.',
+    mpesaReceiptNumber: 'NLJ7X61XYZ',
+  };
+  reversals: { transactionId: string; amountMinor: number }[] = [];
+
+  async stkPush(input: { amountMinor: number; phone: string; tenantId: string }) {
+    this.pushCounter += 1;
+    return {
+      merchantRequestId: `FAKE-M-${this.pushCounter}`,
+      checkoutRequestId: `ws_CO_FAKE_${this.pushCounter}_${input.tenantId.slice(0, 8)}`,
+      customerMessage: 'Stubbed STK prompt',
+    };
+  }
+
+  async stkQuery(checkoutRequestId: string) {
+    this.queries.push(checkoutRequestId);
+    if (this.stkQueryResult instanceof Error) throw this.stkQueryResult;
+    return this.stkQueryResult;
+  }
+
+  async reverse(input: { transactionId: string; amountMinor: number }) {
+    this.reversals.push(input);
+  }
 }
 
 describe('finance permissions', () => {
@@ -260,3 +300,282 @@ async function countCompleted(): Promise<number> {
     await pool.end();
   }
 }
+
+// ── LIVE-mode callback verification (audit C1) ─────────────────────────────
+// A stubbed Daraja client drives the live trust model deterministically: a
+// success callback is only a NOTIFICATION — the provider's own
+// transaction-status query must confirm it before money moves.
+
+describe('LIVE-mode callback verification (stubbed Daraja)', () => {
+  let liveApp: INestApplication;
+  let fake: FakeDaraja;
+
+  beforeAll(async () => {
+    fake = new FakeDaraja();
+    liveApp = await bootApp({ darajaClient: fake as unknown as DarajaClient });
+  });
+
+  afterAll(async () => {
+    await liveApp.close();
+  });
+
+  afterEach(() => {
+    fake.stkQueryResult = { resultCode: '0', resultDesc: 'The service request processed successfully.', mpesaReceiptNumber: 'NLJ7X61XYZ' };
+  });
+
+  async function startLiveGift(amount: string) {
+    const member = await loginAs(liveApp, 'member@hkm.example', tenants.hkm);
+    const res = await authed(liveApp, member).post('/v1/me/giving/mpesa', {
+      fundId,
+      amount,
+      phone: '0712345678',
+    });
+    expect(res.status).toBe(202);
+    expect(res.body.mode).toBe('live');
+    return res.body as { donationId: string; paymentId: string; providerRef: string };
+  }
+
+  it('completes a genuine payment only after the provider query CONFIRMS it', async () => {
+    const gift = await startLiveGift('600');
+    const cb = await request(liveApp.getHttpServer())
+      .post(`/v1/payments/mpesa/callback/${tenants.hkm}`)
+      .send(darajaCallback(gift.providerRef, { amount: 600 }));
+    expect(cb.status).toBe(200);
+
+    // The service actually asked the provider (not just trusted the callback).
+    expect(fake.queries).toContain(gift.providerRef);
+
+    const state = await donationState(gift.donationId);
+    expect(state.donation_status).toBe('completed');
+    expect(state.payment_status).toBe('completed');
+    expect(Number(state.receipt_count)).toBe(1);
+  });
+
+  it('IGNORES a forged success callback when the provider query DENIES it', async () => {
+    const before = await countCompleted();
+    const gift = await startLiveGift('700');
+    fake.stkQueryResult = { resultCode: '1032', resultDesc: 'Request cancelled by user' };
+
+    const cb = await request(liveApp.getHttpServer())
+      .post(`/v1/payments/mpesa/callback/${tenants.hkm}`)
+      .send(darajaCallback(gift.providerRef, { amount: 700 }));
+    expect(cb.status).toBe(200); // 200 to Safaricom, but nothing moved:
+
+    const state = await donationState(gift.donationId);
+    expect(state.donation_status).toBe('pending'); // no receipt, no ledger
+    expect(state.payment_status).toBe('initiated');
+    expect(Number(state.receipt_count)).toBe(0);
+    expect(await countCompleted()).toBe(before);
+  });
+
+  it('FAILS CLOSED when Daraja is unreachable (payment stays pending)', async () => {
+    const gift = await startLiveGift('800');
+    fake.stkQueryResult = new DarajaError('Daraja request failed: upstream timeout');
+
+    const cb = await request(liveApp.getHttpServer())
+      .post(`/v1/payments/mpesa/callback/${tenants.hkm}`)
+      .send(darajaCallback(gift.providerRef, { amount: 800 }));
+    expect(cb.status).toBe(200);
+
+    const state = await donationState(gift.donationId);
+    expect(state.donation_status).toBe('pending');
+    expect(Number(state.receipt_count)).toBe(0);
+  });
+
+  it('refuses a sparse success callback without Amount/receipt (not confirmable)', async () => {
+    const gift = await startLiveGift('400');
+    const cb = await request(liveApp.getHttpServer())
+      .post(`/v1/payments/mpesa/callback/${tenants.hkm}`)
+      .send(darajaCallback(gift.providerRef, { omitMetadata: true }));
+    expect(cb.status).toBe(200);
+
+    const state = await donationState(gift.donationId);
+    expect(state.donation_status).toBe('pending');
+    expect(Number(state.receipt_count)).toBe(0);
+  });
+
+  it('holds a callback whose receipt disagrees with the provider query', async () => {
+    const gift = await startLiveGift('450');
+    fake.stkQueryResult = { resultCode: '0', resultDesc: 'ok', mpesaReceiptNumber: 'ZZZZZ99999' };
+    const cb = await request(liveApp.getHttpServer())
+      .post(`/v1/payments/mpesa/callback/${tenants.hkm}`)
+      .send(darajaCallback(gift.providerRef, { amount: 450, receipt: 'AAAAA11111' }));
+    expect(cb.status).toBe(200);
+
+    const state = await donationState(gift.donationId);
+    expect(state.donation_status).toBe('pending');
+    expect(Number(state.receipt_count)).toBe(0);
+  });
+
+  it('completes a LIVE-mode reversal when Safaricom\'s result callback confirms', async () => {
+    // Genuine payment first (query confirms).
+    const gift = await startLiveGift('900');
+    await request(liveApp.getHttpServer())
+      .post(`/v1/payments/mpesa/callback/${tenants.hkm}`)
+      .send(darajaCallback(gift.providerRef, { amount: 900 }));
+    const completed = await donationState(gift.donationId);
+    expect(completed.donation_status).toBe('completed');
+
+    // Treasurer requests the reversal; Daraja (stub) is asked.
+    const treasurer = await loginAs(liveApp, 'treasurer@hkm.example', tenants.hkm);
+    const reverse = await authed(liveApp, treasurer).post(`/v1/finance/payments/mpesa/${gift.paymentId}/reverse`, {
+      reason: 'Duplicate gift — member entered the amount twice',
+    });
+    expect(reverse.status).toBe(200);
+    expect(reverse.body.status).toBe('requested'); // live: waits for Safaricom
+    expect(fake.reversals).toHaveLength(1);
+    expect(fake.reversals[0].transactionId).toBe('NLJ7X61XYZ');
+
+    // Safaricom's reversal RESULT callback confirms → contra entry posted.
+    const result = await request(liveApp.getHttpServer())
+      .post(`/v1/payments/mpesa/reversal-result/${tenants.hkm}`)
+      .send({ Result: { ResultCode: 0, ResultDesc: 'The service request is processed successfully.', TransactionID: 'NLJ7X61XYZ' } });
+    expect(result.status).toBe(200);
+
+    const state = await donationState(gift.donationId);
+    expect(state.donation_status).toBe('reversed');
+    expect(state.payment_status).toBe('reversed');
+  });
+});
+
+// ── Safaricom callback IP allowlist (defense in depth) ─────────────────────
+
+describe('Safaricom callback IP allowlist', () => {
+  let guardApp: INestApplication;
+
+  beforeAll(async () => {
+    process.env.MPESA_CALLBACK_ALLOWED_IPS = '196.201.214.0/24, 41.90.0.1';
+    guardApp = await bootApp();
+  });
+
+  afterAll(async () => {
+    await guardApp.close();
+    delete process.env.MPESA_CALLBACK_ALLOWED_IPS;
+  });
+
+  it('rejects a callback from outside the configured Safaricom ranges (403)', async () => {
+    const res = await request(guardApp.getHttpServer())
+      .post(`/v1/payments/mpesa/callback/${tenants.hkm}`)
+      .set('X-Forwarded-For', '203.0.113.9')
+      .send(darajaCallback('ws_CO_ATTACKER_REF_1', { amount: 500 }));
+    expect(res.status).toBe(403);
+  });
+
+  it('rejects a callback with a spoofable-loopback-unlisted source too', async () => {
+    const res = await request(guardApp.getHttpServer())
+      .post(`/v1/payments/mpesa/callback/${tenants.hkm}`)
+      .set('X-Forwarded-For', '8.8.8.8')
+      .send(darajaCallback('ws_CO_ATTACKER_REF_2', { amount: 500 }));
+    expect(res.status).toBe(403);
+  });
+
+  it('accepts a callback from inside the CIDR range', async () => {
+    const res = await request(guardApp.getHttpServer())
+      .post(`/v1/payments/mpesa/callback/${tenants.hkm}`)
+      .set('X-Forwarded-For', '196.201.214.200')
+      .send(darajaCallback('ws_CO_UNKNOWN_OK_REF_3', { amount: 500 }));
+    expect(res.status).toBe(200); // passes the guard (unknown ref → accepted)
+  });
+
+  it('accepts a callback matching an exact allowlist entry', async () => {
+    const res = await request(guardApp.getHttpServer())
+      .post(`/v1/payments/mpesa/callback/${tenants.hkm}`)
+      .set('X-Forwarded-For', '41.90.0.1')
+      .send(darajaCallback('ws_CO_UNKNOWN_OK_REF_4', { amount: 500 }));
+    expect(res.status).toBe(200);
+  });
+});
+
+// ── M-Pesa reversal lifecycle (audit H2) ───────────────────────────────────
+
+describe('M-Pesa reversal lifecycle (simulated)', () => {
+  /** Complete a simulated gift and return its ids. */
+  async function completedGift(amount: string) {
+    const member = await loginAs(app, 'member@hkm.example', tenants.hkm);
+    const start = await authed(app, member).post('/v1/me/giving/mpesa', {
+      fundId,
+      amount,
+      phone: '0712345678',
+    });
+    const { donationId, paymentId, providerRef } = start.body;
+    await request(app.getHttpServer())
+      .post(`/v1/payments/mpesa/callback/${tenants.hkm}`)
+      .send(darajaCallback(providerRef, { amount: Number(amount) }));
+    return { donationId, paymentId, providerRef };
+  }
+
+  it('reverses a completed payment with an append-only mirror entry (ledger stays balanced)', async () => {
+    const gift = await completedGift('333');
+
+    const treasurer = await loginAs(app, 'treasurer@hkm.example', tenants.hkm);
+    const res = await authed(app, treasurer).post(`/v1/finance/payments/mpesa/${gift.paymentId}/reverse`, {
+      reason: 'Gift recorded against the wrong fund — member confirmed',
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('completed'); // simulated mode completes now
+    expect(res.body.mode).toBe('simulated');
+
+    const state = await donationState(gift.donationId);
+    expect(state.donation_status).toBe('reversed');
+    expect(state.payment_status).toBe('reversed');
+    expect(Number(state.receipt_count)).toBe(1); // receipt stays as history
+
+    // The mirror entry was posted (status reversed + a GIVING-REVERSAL twin),
+    // and the whole tenant ledger still balances.
+    const pool = ownerPool();
+    try {
+      const { rows } = await pool.query(
+        `SELECT
+           (SELECT count(*)::int FROM journal_entries je
+              WHERE je.tenant_id = $1 AND je.reference = 'GIVING-REVERSAL') AS reversal_entries,
+           (SELECT COALESCE(SUM(jl.debit), 0)::numeric FROM journal_lines jl
+              JOIN journal_entries je ON je.id = jl.entry_id
+              WHERE je.tenant_id = $1 AND je.status = 'posted') AS debits,
+           (SELECT COALESCE(SUM(jl.credit), 0)::numeric FROM journal_lines jl
+              JOIN journal_entries je ON je.id = jl.entry_id
+              WHERE je.tenant_id = $1 AND je.status = 'posted') AS credits`,
+        [tenants.hkm],
+      );
+      expect(Number(rows[0].reversal_entries)).toBeGreaterThanOrEqual(1);
+      expect(Number(rows[0].debits)).toBeCloseTo(Number(rows[0].credits), 2);
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it('is idempotent: a second reversal request is refused (409)', async () => {
+    const gift = await completedGift('444');
+    const treasurer = await loginAs(app, 'treasurer@hkm.example', tenants.hkm);
+    const first = await authed(app, treasurer).post(`/v1/finance/payments/mpesa/${gift.paymentId}/reverse`, {
+      reason: 'Duplicate gift — member entered the amount twice',
+    });
+    expect(first.status).toBe(200);
+    const second = await authed(app, treasurer).post(`/v1/finance/payments/mpesa/${gift.paymentId}/reverse`, {
+      reason: 'Trying to reverse the same payment again',
+    });
+    expect(second.status).toBe(409);
+  });
+
+  it('refuses to reverse a payment that is not completed', async () => {
+    const member = await loginAs(app, 'member@hkm.example', tenants.hkm);
+    const start = await authed(app, member).post('/v1/me/giving/mpesa', {
+      fundId,
+      amount: '555',
+      phone: '0712345678',
+    });
+    const treasurer = await loginAs(app, 'treasurer@hkm.example', tenants.hkm);
+    const res = await authed(app, treasurer).post(`/v1/finance/payments/mpesa/${start.body.paymentId}/reverse`, {
+      reason: 'Should not be possible while payment is pending',
+    });
+    expect(res.status).toBe(409);
+  });
+
+  it('keeps reversal behind the giving:write permission', async () => {
+    const gift = await completedGift('222');
+    const member = await loginAs(app, 'member@hkm.example', tenants.hkm);
+    const res = await authed(app, member).post(`/v1/finance/payments/mpesa/${gift.paymentId}/reverse`, {
+      reason: 'A plain member must not move church money',
+    });
+    expect(res.status).toBe(403);
+  });
+});

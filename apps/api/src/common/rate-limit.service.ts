@@ -7,6 +7,16 @@
  * RATE_LIMIT_STORE=memory (local development / unit tests) — with a loud
  * warning, because per-instance counters under-count when replicas > 1.
  *
+ * Degradation policy (audit H1): when the PostgreSQL store FAILS, the
+ * service either fails OPEN (default — per-instance memory keeps rough
+ * protection and the church's login stays up) or fails CLOSED
+ * (RATE_LIMIT_FAIL_MODE=closed — every rate-limited request is rejected
+ * with `allowed:false` + `degraded:true` until the store recovers). Choose
+ * `closed` when the protected endpoints' abuse exposure is intolerable
+ * (e.g. live M-Pesa callbacks, brute-force-sensitive login). Either way an
+ * outage is logged as an ERROR (alert on it) and `isDegraded()` exposes the
+ * state for health checks.
+ *
  * Fixed-window semantics: `hits` inside [windowStart, windowStart+window).
  * The one-request boundary burst between windows is acceptable for these
  * low-volume intake endpoints and keeps the counter arithmetic atomic in a
@@ -31,6 +41,8 @@ export interface RateLimitResult {
   retryAfterMs: number;
   /** Which store served the decision. */
   store: 'postgres' | 'memory';
+  /** True when the shared store was down and the policy decided the outcome. */
+  degraded?: boolean;
 }
 
 interface RateLimitStore {
@@ -106,6 +118,7 @@ export class RateLimitService {
   private readonly logger = new Logger('RateLimit');
   private readonly store: RateLimitStore;
   private readonly degradedMemory = new InMemoryStore();
+  private readonly failMode: 'open' | 'closed';
   private degraded = false;
 
   constructor(@Inject(PG_POOL) pool: Pool) {
@@ -116,6 +129,12 @@ export class RateLimitService {
     } else {
       this.store = new PostgresStore(pool);
     }
+    this.failMode = process.env.RATE_LIMIT_FAIL_MODE === 'closed' ? 'closed' : 'open';
+  }
+
+  /** True while the shared store is failing (health-check / metrics hook). */
+  isDegraded(): boolean {
+    return this.degraded;
   }
 
   async consume({ key, limit, windowMs }: RateLimitOptions): Promise<RateLimitResult> {
@@ -123,11 +142,17 @@ export class RateLimitService {
       this.degraded = false;
       return await this.store.consume(key, limit, windowMs);
     } catch (err) {
-      // Fail OPEN but loudly: a limiter outage must not take the church's
-      // login down. Per-instance memory keeps rough protection meanwhile.
+      // The shared store is DOWN. Fail OPEN (default: memory fallback keeps
+      // rough protection, the church's login stays up) or fail CLOSED
+      // (RATE_LIMIT_FAIL_MODE=closed: reject until the store recovers).
       if (!this.degraded) {
         this.degraded = true;
-        this.logger.error(`Rate-limit store failed, failing open with per-instance fallback: ${(err as Error).message}`);
+        this.logger.error(
+          `Rate-limit store failed — failing ${this.failMode.toUpperCase()} (RATE_LIMIT_FAIL_MODE=${this.failMode}): ${(err as Error).message}`,
+        );
+      }
+      if (this.failMode === 'closed') {
+        return { allowed: false, retryAfterMs: windowMs, store: 'postgres', degraded: true };
       }
       return this.degradedMemory.consume(key, limit, windowMs);
     }

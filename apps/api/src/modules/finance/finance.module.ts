@@ -4,14 +4,22 @@ import { PaymentsController } from './payments.controller';
 import { GivingService } from './giving.service';
 import { AccountingService } from './accounting.service';
 import { MpesaService } from './mpesa.service';
+import { DARAJA_CLIENT_OVERRIDE } from './daraja.client';
 
 /**
  * Finance domain: giving, M-Pesa payments, ledger, expenses and bank
- * reconciliation.
+ * reconciliation. The Daraja override token is `null` in production (the
+ * service then builds its client from MPESA_* env vars); integration tests
+ * replace it to drive live-mode verification paths deterministically.
  */
 @Module({
   controllers: [GivingController, AccountingController, PaymentsController],
-  providers: [GivingService, AccountingService, MpesaService],
+  providers: [
+    GivingService,
+    AccountingService,
+    MpesaService,
+    { provide: DARAJA_CLIENT_OVERRIDE, useValue: null },
+  ],
   exports: [GivingService, MpesaService],
 })
 export class FinanceModule {}

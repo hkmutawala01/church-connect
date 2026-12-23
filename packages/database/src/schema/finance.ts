@@ -125,6 +125,37 @@ export const paymentCallbacks = pgTable(
   (t) => [uniqueIndex('payment_callbacks_uq').on(t.provider, t.externalRef, t.payloadHash)],
 );
 
+/**
+ * Provider payment reversals (M-Pesa). Full-amount reversals only; the
+ * unique partial index in the SQL migration guarantees at most ONE active
+ * (non-failed) reversal per payment — duplicate requests are rejected.
+ */
+export const paymentReversals = pgTable(
+  'payment_reversals',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    paymentId: uuid('payment_id').notNull(),
+    donationId: uuid('donation_id'),
+    provider: text('provider').notNull().default('mpesa'),
+    amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
+    /** M-Pesa receipt number of the ORIGINAL payment (TransactionID for reversal). */
+    providerTxnId: text('provider_txn_id'),
+    requestRef: text('request_ref'),
+    reason: text('reason').notNull(),
+    /** requested | completed | failed */
+    status: text('status').notNull().default('requested'),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('payment_reversals_tenant_idx').on(t.tenantId),
+    index('payment_reversals_payment_idx').on(t.paymentId),
+  ],
+);
+
 export const receipts = pgTable(
   'receipts',
   {

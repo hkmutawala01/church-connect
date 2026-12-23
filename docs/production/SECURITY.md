@@ -56,14 +56,26 @@ How the platform protects church, member and financial data.
 - Security headers (CSP, X-Frame-Options DENY, nosniff, Referrer-Policy,
   Permissions-Policy) on all API responses; HSTS + TLS at the ingress.
 - Fixed-precision money (never floats); every posted journal entry balances;
-  posted entries are immutable with documented reversals.
+  posted entries are immutable with append-only mirror reversals.
 - Payments: provider abstraction only — no payment credentials ever reach
-  the browser or the app; callbacks verified server-side and idempotent.
+  the browser or the app; callbacks are NOTIFICATIONS, not proof — in live
+  mode every success claim is re-verified against the provider's own
+  transaction-status query before a receipt or ledger entry exists,
+  required confirmation fields are enforced, callbacks are idempotent and
+  (optionally) source-IP-restricted to Safaricom's ranges.
+- Children's check-out: the guardian's one-time pickup code (hashed,
+  expiring, single-use, lockout after 5 wrong attempts) is the only
+  authorization — knowing a name or phone number is never enough.
+- Rate limiting: shared PostgreSQL counters across replicas; documented
+  fail-open/fail-closed degradation policy (`RATE_LIMIT_FAIL_MODE`).
+- MFA (TOTP with backup codes and lockout) and Expo push relay implemented
+  with integration coverage.
 - Secrets: no secrets in code; production fails to boot with development
   defaults (`loadAppConfig` enforces this).
 
 ## Known gaps (tracked in the register)
 
-- MFA (TOTP) and phone-number login: planned.
-- Push notifications: relay pending; in-app only today.
 - Independent penetration test: release gate, not yet performed.
+- Live Safaricom reversal + result-callback exercised only against a
+  stubbed provider (operator sandbox test before go-live).
+- Physical-device (Android/iOS) builds and mobile CI outstanding.

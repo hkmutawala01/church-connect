@@ -313,10 +313,19 @@ export const childCheckins = pgTable(
     releasedTo: text('released_to'),
     /** Staff user who performed the release (audit: who opened the door). */
     releasedByUserId: uuid('released_by_user_id'),
-    /** authorized_pickup | guardian | override | null (still checked in). */
+    /** authorized_pickup | guardian | pickup_code | override | null (still checked in). */
     releaseVerification: text('release_verification'),
     /** Matched authorized_pickups row when verification = authorized_pickup. */
     authorizedPickupId: uuid('authorized_pickup_id'),
+    /**
+     * Secure check-out (one-time code): SHA-256 of `${id}:${code}`, set at
+     * check-in, CLEARED on release (single use). The plaintext code is
+     * returned exactly once, at check-in, to hand to the guardian.
+     */
+    pickupCodeHash: text('pickup_code_hash'),
+    pickupCodeExpiresAt: timestamp('pickup_code_expires_at', { withTimezone: true }),
+    /** Wrong-code attempts; the code locks after PICKUP_CODE_MAX_ATTEMPTS. */
+    pickupCodeAttempts: integer('pickup_code_attempts').notNull().default(0),
   },
   (t) => [
     index('child_checkins_date_idx').on(t.tenantId, t.checkinDate),

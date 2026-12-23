@@ -73,6 +73,13 @@ export class DarajaError extends Error {
   }
 }
 
+/**
+ * Test seam / future plug-in point: an optional client instance that
+ * replaces the env-derived one (registered as `null` by FinanceModule;
+ * integration tests override it to drive LIVE-mode verification paths).
+ */
+export const DARAJA_CLIENT_OVERRIDE = Symbol('DARAJA_CLIENT_OVERRIDE');
+
 function baseUrl(env: MpesaEnvironment): string {
   return env === 'production' ? 'https://api.safaricom.co.ke' : 'https://sandbox.safaricom.co.ke';
 }
@@ -99,6 +106,11 @@ export class DarajaClient {
 
   get isLive(): boolean {
     return true;
+  }
+
+  /** Shortcode that received the payments (reversal `ReceiverParty`). */
+  get shortcode(): string {
+    return this.config.shortcode;
   }
 
   private async request<T>(path: string, init: RequestInit & { auth?: 'bearer' | 'basic' }): Promise<T> {

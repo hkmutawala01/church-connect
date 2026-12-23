@@ -1,13 +1,15 @@
 /**
  * Children's ministry & safeguarding security — API integration suite.
  *
- * Verifies the secure-checkout contract:
- *   - a child can NEVER be released to someone who is not a VERIFIED
- *     authorized pickup or a recorded guardian (a typed name is not proof);
- *   - every release records who collected the child, which staff user
- *     released them and how authorization was established;
- *   - overrides need the separate children:override permission, a reason,
- *     and produce an immutable audit entry;
+ * Verifies the one-time pickup-code contract (audit C2 remediation):
+ *   - check-in issues a 6-digit code to the guardian, exactly once;
+ *   - possession of the code is the ONLY authorization that releases a
+ *     child — an impersonator who knows the authorized pickup's exact
+ *     name AND phone number is still REFUSED;
+ *   - wrong codes count, and 5 failures lock the check-in;
+ *   - codes expire, are single-use, and are never stored in plaintext;
+ *   - emergency overrides need the separate children:override permission,
+ *     a reason, and produce an immutable audit entry;
  *   - safeguarding incidents stay behind their own permission and are
  *     AES-256-GCM encrypted at rest;
  *   - welfare disbursements stay behind welfare:approve.
@@ -25,6 +27,7 @@ let childId = '';
 let pickupId = '';
 let openCheckinId = '';
 let overrideCheckinId = '';
+let lastIssuedCode = '';
 
 beforeAll(async () => {
   app = await bootApp();
@@ -35,7 +38,23 @@ afterAll(async () => {
   await app.close();
 });
 
-describe('secure children check-in / check-out', () => {
+/** Read raw check-in security columns straight from the database. */
+async function checkinRow(checkinId: string) {
+  const pool = ownerPool();
+  try {
+    const { rows } = await pool.query(
+      `SELECT pickup_code_hash, pickup_code_expires_at, pickup_code_attempts,
+              checked_out_at, release_verification
+       FROM child_checkins WHERE id = $1`,
+      [checkinId],
+    );
+    return rows[0];
+  } finally {
+    await pool.end();
+  }
+}
+
+describe('secure children check-in / check-out (one-time pickup codes)', () => {
   it('sets up a child with a verified authorized pickup', async () => {
     const admin = await loginAs(app, 'admin@hkm.example', tenants.hkm);
 
@@ -64,65 +83,155 @@ describe('secure children check-in / check-out', () => {
     expect(list.body.items[0].displayName).toBe('Carol Mwangi');
   });
 
-  it('checks the child in (children worker)', async () => {
+  it('checks the child in and issues a 6-digit code exactly once (hashed at rest)', async () => {
     const worker = await loginAs(app, 'children@hkm.example', tenants.hkm);
     const res = await authed(app, worker).post('/v1/children/checkins', { childId });
     expect(res.status).toBe(201);
+    expect(res.body.pickupCode).toMatch(/^\d{6}$/);
+    expect(res.body.pickupCodeExpiresAt).toBeTruthy();
+    lastIssuedCode = res.body.pickupCode;
     openCheckinId = res.body.id;
+
+    // Only the salted hash is stored — never the code itself.
+    const row = await checkinRow(openCheckinId);
+    expect(row.pickup_code_hash).toBeTruthy();
+    expect(row.pickup_code_hash).not.toContain(lastIssuedCode);
+    expect(Number(row.pickup_code_attempts)).toBe(0);
+
+    // The board shows that a code is on file, but never the code.
+    const board = await authed(app, worker).get('/v1/children/checkins');
+    const entry = board.body.items.find((c: { id: string }) => c.id === openCheckinId);
+    expect(entry.codeIssued).toBe(true);
+    expect(JSON.stringify(board.body)).not.toContain(lastIssuedCode);
   });
 
-  it('REFUSES release to an unknown person (typed name is not proof)', async () => {
+  it('REFUSES release to an impersonator who knows the authorized pickup\'s exact name AND phone', async () => {
+    // Carol Mwangi / +254711222333 is the VERIFIED authorized pickup on
+    // file. Knowledge of that identity proves nothing about who is standing
+    // at the desk — only possession of the guardian's code authorizes.
+    const worker = await loginAs(app, 'children@hkm.example', tenants.hkm);
+    const attempts = [
+      { pickupName: 'Carol Mwangi' },
+      { pickupPhone: '0711222333' },
+      { pickupName: 'Carol Mwangi', pickupPhone: '+254711222333' },
+    ];
+    for (const body of attempts) {
+      const res = await authed(app, worker).patch(`/v1/children/checkins/${openCheckinId}/checkout`, body);
+      expect([400, 403]).toContain(res.status); // schema rejects: no pickupCode field
+    }
+
+    const row = await checkinRow(openCheckinId);
+    expect(row.checked_out_at).toBeNull(); // still checked in
+  });
+
+  it('REFUSES release with a wrong code and counts the attempt', async () => {
     const worker = await loginAs(app, 'children@hkm.example', tenants.hkm);
     const res = await authed(app, worker).patch(`/v1/children/checkins/${openCheckinId}/checkout`, {
-      pickupName: 'Random Stranger',
+      pickupCode: '000000' === lastIssuedCode ? '111111' : '000000',
     });
     expect(res.status).toBe(403);
 
-    const checkins = await authed(app, worker).get('/v1/children/checkins');
-    const row = checkins.body.items.find((c: { id: string }) => c.id === openCheckinId);
-    expect(row.checkedOutAt).toBeNull(); // still checked in
+    const row = await checkinRow(openCheckinId);
+    expect(Number(row.pickup_code_attempts)).toBe(1);
   });
 
-  it('REFUSES release when no pickup identifier is provided at all', async () => {
+  it('locks the check-in after 5 wrong codes (brute-force ceiling)', async () => {
     const worker = await loginAs(app, 'children@hkm.example', tenants.hkm);
-    const res = await authed(app, worker).patch(`/v1/children/checkins/${openCheckinId}/checkout`, {});
-    expect([400, 403]).toContain(res.status);
-  });
+    for (let i = 0; i < 4; i += 1) {
+      const res = await authed(app, worker).patch(`/v1/children/checkins/${openCheckinId}/checkout`, {
+        pickupCode: '999998',
+      });
+      expect(res.status).toBe(403);
+    }
+    const row = await checkinRow(openCheckinId);
+    expect(Number(row.pickup_code_attempts)).toBe(5);
 
-  it('refuses a PENDING (not yet verified) authorized pickup', async () => {
-    const admin = await loginAs(app, 'admin@hkm.example', tenants.hkm);
-    // Add an UNVERIFIED pickup and try to release to them.
-    const pending = await authed(app, admin).post(`/v1/children/${childId}/pickups`, {
-      fullName: 'Unverified Uncle',
-      phone: '+254700111222',
+    // Even the CORRECT code is now refused — override is the only way out.
+    const locked = await authed(app, worker).patch(`/v1/children/checkins/${openCheckinId}/checkout`, {
+      pickupCode: lastIssuedCode,
     });
-    expect(pending.body.verificationStatus).toBe('pending');
-
-    const worker = await loginAs(app, 'children@hkm.example', tenants.hkm);
-    const res = await authed(app, worker).patch(`/v1/children/checkins/${openCheckinId}/checkout`, {
-      pickupName: 'Unverified Uncle',
-    });
-    expect(res.status).toBe(403);
+    expect(locked.status).toBe(403);
+    expect(locked.body.message).toMatch(/locked/i);
   });
 
-  it('releases to a VERIFIED authorized pickup (phone match despite formatting)', async () => {
+  it('releases against the guardian\'s correct code and audit-logs the release', async () => {
+    // Fresh check-in (the previous one is locked) with a new code.
     const worker = await loginAs(app, 'children@hkm.example', tenants.hkm);
+    const checkin = await authed(app, worker).post('/v1/children/checkins', { childId });
+    openCheckinId = checkin.body.id;
+    lastIssuedCode = checkin.body.pickupCode;
+
     const res = await authed(app, worker).patch(`/v1/children/checkins/${openCheckinId}/checkout`, {
-      pickupPhone: '0711222333', // local format; stored as +254711222333
+      pickupCode: lastIssuedCode,
+      collectedByName: 'Carol Mwangi',
     });
     expect(res.status).toBe(200);
+    expect(res.body.releaseVerification).toBe('pickup_code');
     expect(res.body.releasedTo).toBe('Carol Mwangi');
-    expect(res.body.releaseVerification).toBe('authorized_pickup');
     expect(res.body.releasedByUserId).toBe(worker.userId);
     expect(res.body.checkedOutAt).toBeTruthy();
+
+    const row = await checkinRow(openCheckinId);
+    expect(row.pickup_code_hash).toBeNull(); // single use — the code is dead
+
+    const pool = ownerPool();
+    try {
+      const { rows } = await pool.query(
+        "SELECT count(*)::int AS n FROM audit_logs WHERE action = 'children.checkout' AND resource_id = $1",
+        [openCheckinId],
+      );
+      expect(rows[0].n).toBeGreaterThanOrEqual(1);
+    } finally {
+      await pool.end();
+    }
   });
 
-  it('cannot release the same check-in twice (409)', async () => {
+  it('cannot release the same check-in twice (409) — the code is single-use', async () => {
     const worker = await loginAs(app, 'children@hkm.example', tenants.hkm);
     const res = await authed(app, worker).patch(`/v1/children/checkins/${openCheckinId}/checkout`, {
-      pickupPhone: '0711222333',
+      pickupCode: lastIssuedCode,
     });
     expect(res.status).toBe(409);
+  });
+
+  it('refuses an EXPIRED code (fail closed, override is the exit)', async () => {
+    const worker = await loginAs(app, 'children@hkm.example', tenants.hkm);
+    const checkin = await authed(app, worker).post('/v1/children/checkins', { childId });
+    const { id, pickupCode } = checkin.body;
+
+    const pool = ownerPool();
+    try {
+      await pool.query(
+        'UPDATE child_checkins SET pickup_code_expires_at = now() - interval \'1 hour\' WHERE id = $1',
+        [id],
+      );
+    } finally {
+      await pool.end();
+    }
+
+    const res = await authed(app, worker).patch(`/v1/children/checkins/${id}/checkout`, {
+      pickupCode,
+    });
+    expect(res.status).toBe(403);
+    expect(res.body.message).toMatch(/expired/i);
+  });
+
+  it('refuses a legacy check-in with no code issued (fail closed)', async () => {
+    const worker = await loginAs(app, 'children@hkm.example', tenants.hkm);
+    const checkin = await authed(app, worker).post('/v1/children/checkins', { childId });
+    const { id } = checkin.body;
+
+    const pool = ownerPool();
+    try {
+      await pool.query('UPDATE child_checkins SET pickup_code_hash = NULL WHERE id = $1', [id]);
+    } finally {
+      await pool.end();
+    }
+
+    const res = await authed(app, worker).patch(`/v1/children/checkins/${id}/checkout`, {
+      pickupCode: '123456',
+    });
+    expect(res.status).toBe(403);
   });
 
   it('denies checkout entirely to users without children:write', async () => {
@@ -132,7 +241,7 @@ describe('secure children check-in / check-out', () => {
     overrideCheckinId = checkin.body.id;
 
     const res = await authed(app, member).patch(`/v1/children/checkins/${overrideCheckinId}/checkout`, {
-      pickupName: 'Carol Mwangi',
+      pickupCode: checkin.body.pickupCode,
     });
     expect(res.status).toBe(403);
   });

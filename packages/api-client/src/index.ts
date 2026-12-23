@@ -762,15 +762,22 @@ export function createApiClient(options: ApiClientOptions) {
             checkedInAt: string;
             checkedOutAt: string | null;
             releasedTo: string | null;
+            releaseVerification: string | null;
+            codeIssued: boolean;
             childFirstName: string;
             childLastName: string;
             classroomName: string | null;
           }[];
         }>('/children/checkins'),
+      /** Returns the guardian's one-time pickup code exactly once. */
       checkin: (body: { childId: string; classroomId?: string }) =>
-        request<{ id: string }>('/children/checkins', { method: 'POST', body }),
-      checkout: (id: string, releasedTo: string) =>
-        request<{ id: string }>(`/children/checkins/${id}/checkout`, { method: 'PATCH', body: { releasedTo } }),
+        request<{ id: string; pickupCode: string; pickupCodeExpiresAt: string }>('/children/checkins', {
+          method: 'POST',
+          body,
+        }),
+      /** Secure checkout: possession of the one-time code is the authorization. */
+      checkout: (id: string, body: { pickupCode: string; collectedByName?: string }) =>
+        request<{ id: string }>(`/children/checkins/${id}/checkout`, { method: 'PATCH', body }),
       incidents: () =>
         request<{
           items: {

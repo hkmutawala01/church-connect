@@ -1,5 +1,6 @@
 import { ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, desc, eq, sql } from 'drizzle-orm';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
 import {
   type Db,
   childCheckins,
@@ -16,6 +17,21 @@ import {
 import { DB } from '../../common/tokens';
 import { AuditService } from '../../common/audit.service';
 import { decryptContent, encryptContent } from '@church-connect/auth';
+
+/** Pickup-code lifetime (hours): covers a full Sunday morning plus margin. */
+const PICKUP_CODE_TTL_HOURS = Number(process.env.CHILD_PICKUP_CODE_TTL_HOURS ?? 14);
+/** Wrong-code attempts before the check-in locks (brute-force ceiling ≈ 10⁶/5). */
+const PICKUP_CODE_MAX_ATTEMPTS = 5;
+
+/** Cryptographically random 6-digit code (000000–999999, uniform). */
+function generatePickupCode(): string {
+  return String(randomInt(0, 1_000_000)).padStart(6, '0');
+}
+
+/** Salted SHA-256: the stored value never reveals the code. */
+function hashPickupCode(checkinId: string, code: string): string {
+  return createHash('sha256').update(`${checkinId}:${code}`).digest('hex');
+}
 
 /**
  * Children's ministry & safeguarding. Safeguarding incidents carry their own
@@ -140,79 +156,134 @@ export class ChildrenService {
     }, userId);
   }
 
-  /** Check a child in (secure) and out with pickup verification. */
+  /**
+   * Check a child in and issue the guardian's one-time pickup code.
+   * The plaintext code is returned EXACTLY ONCE (hand it to the guardian,
+   * like a claim ticket); only its salted hash is stored.
+   */
   async checkin(tenantId: string, userId: string, input: { childId: string; classroomId?: string }) {
-    return runAsTenant(this.db, tenantId, async (tx) => {
-      const today = new Date().toISOString().slice(0, 10);
-      const [created] = await tx
+    const pickupCode = generatePickupCode();
+    const id = randomUUID();
+    const expiresAt = new Date(Date.now() + PICKUP_CODE_TTL_HOURS * 60 * 60 * 1000);
+    const created = await runAsTenant(this.db, tenantId, async (tx) => {
+      const [row] = await tx
         .insert(childCheckins)
         .values({
+          id,
           tenantId,
           childId: input.childId,
           classroomId: input.classroomId,
-          checkinDate: today,
+          checkinDate: new Date().toISOString().slice(0, 10),
+          pickupCodeHash: hashPickupCode(id, pickupCode),
+          pickupCodeExpiresAt: expiresAt,
         })
         .returning();
-      return created;
+      return row;
     }, userId);
+
+    await this.audit.record({
+      action: 'children.checkin',
+      tenantId,
+      actorId: userId,
+      resourceType: 'child_checkin',
+      resourceId: id,
+      metadata: { childId: input.childId, codeIssued: true, codeExpiresAt: expiresAt.toISOString() },
+    });
+
+    // Never expose the hash; the code itself is shown this one time only.
+    return { ...created, pickupCodeHash: undefined, pickupCode, pickupCodeExpiresAt: expiresAt };
   }
 
   /**
-   * Secure checkout — the collector MUST be verifiable.
+   * Secure checkout — possession of the one-time pickup CODE is the only
+   * proof that releases a child.
    *
-   * Authorization is resolved against (in order):
-   *   1. a VERIFIED `authorized_pickups` row for this child (by linked
-   *      member, normalized full name, or phone number),
-   *   2. a recorded guardian in `child_guardians`.
+   * Knowing (or typing) an authorized pickup's name, phone number or member
+   * id proves nothing about who is standing at the desk, so those are no
+   * longer accepted as authorization — `collectedByName` is purely an
+   * informational audit label. The code:
+   *   - is issued to the guardian at check-in and never leaves this check-in;
+   *   - is stored salted+hashed, so it cannot be read back;
+   *   - expires (PICKUP_CODE_TTL) and locks after 5 wrong attempts;
+   *   - is single-use: the hash is cleared the moment it releases a child.
    *
-   * A typed name is NEVER accepted as proof. When no match is found the
-   * release is refused (403); releasing anyway requires the separate
-   * `children:override` permission and is recorded as an audited override
-   * (see checkoutOverride). Every release records who collected the child,
-   * which staff user released them and how authorization was established.
+   * Emergencies (lost code, expired code) go through checkoutOverride with
+   * the separate `children:override` permission and a mandatory reason.
    */
   async checkout(
     tenantId: string,
     userId: string,
     checkinId: string,
-    input: { pickupMemberId?: string; pickupName?: string; pickupPhone?: string },
+    input: { pickupCode: string; collectedByName?: string },
   ) {
-    if (!input.pickupMemberId && !input.pickupName && !input.pickupPhone) {
-      throw new ForbiddenException(
-        'Pickup verification required: provide pickupMemberId, pickupName or pickupPhone of a verified authorized pickup.',
-      );
-    }
-
-    const release = await runAsTenant(this.db, tenantId, async (tx) => {
+    const releasedTo = input.collectedByName?.trim() || 'Code-verified collector';
+    // The transaction RETURNS a decision instead of throwing inside itself:
+    // side effects that must persist (the attempt counter) need their own
+    // committed transaction — a throw inside runAsTenant rolls everything back.
+    const decision = await runAsTenant(this.db, tenantId, async (tx) => {
       const [checkin] = await tx
-        .select({ id: childCheckins.id, childId: childCheckins.childId, checkedOutAt: childCheckins.checkedOutAt })
+        .select({
+          id: childCheckins.id,
+          childId: childCheckins.childId,
+          checkedOutAt: childCheckins.checkedOutAt,
+          pickupCodeHash: childCheckins.pickupCodeHash,
+          pickupCodeExpiresAt: childCheckins.pickupCodeExpiresAt,
+          pickupCodeAttempts: childCheckins.pickupCodeAttempts,
+        })
         .from(childCheckins)
         .where(and(eq(childCheckins.id, checkinId), eq(childCheckins.tenantId, tenantId)))
         .limit(1);
-      if (!checkin) throw new NotFoundException('Check-in not found.');
-      if (checkin.checkedOutAt) throw new ConflictException('This check-in has already been released.');
-
-      const match = await this.resolvePickupAuthorization(tx, checkin.childId, input);
-      if (!match) {
-        throw new ForbiddenException(
-          'Pickup person is not a verified authorized pickup or guardian for this child. ' +
-            'Release refused — an override requires the children:override permission.',
-        );
+      if (!checkin) return { kind: 'not_found' as const };
+      if (checkin.checkedOutAt) return { kind: 'already_released' as const };
+      if (!checkin.pickupCodeHash) return { kind: 'no_code' as const };
+      if (checkin.pickupCodeAttempts >= PICKUP_CODE_MAX_ATTEMPTS) return { kind: 'locked' as const };
+      if (checkin.pickupCodeExpiresAt && checkin.pickupCodeExpiresAt.getTime() < Date.now()) {
+        return { kind: 'expired' as const };
+      }
+      if (hashPickupCode(checkin.id, input.pickupCode) !== checkin.pickupCodeHash) {
+        return { kind: 'wrong_code' as const };
       }
 
       const [updated] = await tx
         .update(childCheckins)
         .set({
           checkedOutAt: new Date(),
-          releasedTo: match.releasedTo,
+          releasedTo,
           releasedByUserId: userId,
-          releaseVerification: match.verification,
-          authorizedPickupId: match.authorizedPickupId ?? null,
+          releaseVerification: 'pickup_code',
+          pickupCodeHash: null, // single use — the code dies with this release
+          pickupCodeExpiresAt: null,
         })
         .where(and(eq(childCheckins.id, checkinId), eq(childCheckins.tenantId, tenantId)))
         .returning();
-      return { updated, childId: checkin.childId, match };
-    }, userId);
+      return { kind: 'released' as const, updated, childId: checkin.childId };
+    });
+
+    if (decision.kind === 'wrong_code') {
+      // Count the failed attempt in its OWN committed transaction, using a
+      // SQL increment so concurrent attempts can never lose a count.
+      await runAsTenant(this.db, tenantId, async (tx) => {
+        await tx
+          .update(childCheckins)
+          .set({ pickupCodeAttempts: sql`${childCheckins.pickupCodeAttempts} + 1` })
+          .where(eq(childCheckins.id, checkinId));
+      });
+      throw new ForbiddenException('Wrong pickup code.');
+    }
+    if (decision.kind === 'not_found') throw new NotFoundException('Check-in not found.');
+    if (decision.kind === 'already_released') throw new ConflictException('This check-in has already been released.');
+    if (decision.kind === 'no_code') {
+      throw new ForbiddenException(
+        'No pickup code is active for this check-in (never issued, already used, or legacy row). ' +
+          "Release requires the guardian's code, or the children:override emergency flow.",
+      );
+    }
+    if (decision.kind === 'locked') {
+      throw new ForbiddenException('Too many wrong pickup codes — this check-in is locked. Use the children:override emergency flow.');
+    }
+    if (decision.kind === 'expired') {
+      throw new ForbiddenException('The pickup code has expired. Use the children:override emergency flow.');
+    }
 
     await this.audit.record({
       action: 'children.checkout',
@@ -221,13 +292,13 @@ export class ChildrenService {
       resourceType: 'child_checkin',
       resourceId: checkinId,
       metadata: {
-        childId: release.childId,
-        releasedTo: release.match.releasedTo,
-        verification: release.match.verification,
+        childId: decision.childId,
+        releasedTo,
+        verification: 'pickup_code',
       },
     });
 
-    return release.updated;
+    return decision.updated;
   }
 
   /**
@@ -275,111 +346,7 @@ export class ChildrenService {
     return release.updated;
   }
 
-  /** Resolve a collector against verified authorized pickups and guardians. */
-  private async resolvePickupAuthorization(
-    tx: Parameters<Parameters<typeof runAsTenant>[2]>[0],
-    childId: string,
-    input: { pickupMemberId?: string; pickupName?: string; pickupPhone?: string },
-  ): Promise<{ verification: 'authorized_pickup' | 'guardian'; releasedTo: string; authorizedPickupId?: string } | null> {
-    // 1. Linked-member match — verified authorized pickup first, then guardian.
-    if (input.pickupMemberId) {
-      const [pickup] = await tx
-        .select({ id: authorizedPickups.id, fullName: authorizedPickups.fullName })
-        .from(authorizedPickups)
-        .where(
-          and(
-            eq(authorizedPickups.childId, childId),
-            eq(authorizedPickups.pickupMemberId, input.pickupMemberId),
-            eq(authorizedPickups.verificationStatus, 'verified'),
-          ),
-        )
-        .limit(1);
-      if (pickup) {
-        const [m] = await tx
-          .select({ firstName: members.firstName, lastName: members.lastName })
-          .from(members)
-          .where(eq(members.id, input.pickupMemberId))
-          .limit(1);
-        return {
-          verification: 'authorized_pickup',
-          releasedTo: m ? `${m.firstName} ${m.lastName}` : (pickup.fullName ?? 'Authorized pickup'),
-          authorizedPickupId: pickup.id,
-        };
-      }
-
-      const [guardian] = await tx
-        .select({ firstName: members.firstName, lastName: members.lastName })
-        .from(childGuardians)
-        .innerJoin(members, eq(members.id, childGuardians.guardianMemberId))
-        .where(and(eq(childGuardians.childId, childId), eq(childGuardians.guardianMemberId, input.pickupMemberId)))
-        .limit(1);
-      if (guardian) {
-        return { verification: 'guardian', releasedTo: `${guardian.firstName} ${guardian.lastName}` };
-      }
-      return null;
-    }
-
-    // 2. Named-contact / phone match against VERIFIED authorized pickups.
-    const normaliseName = (v: string) => v.trim().toLowerCase().replace(/\s+/g, ' ');
-    const digits = (v: string) => v.replace(/\D+/g, '');
-
-    const candidates = await tx
-      .select({
-        id: authorizedPickups.id,
-        fullName: authorizedPickups.fullName,
-        phone: authorizedPickups.phone,
-        pickupMemberId: authorizedPickups.pickupMemberId,
-      })
-      .from(authorizedPickups)
-      .where(and(eq(authorizedPickups.childId, childId), eq(authorizedPickups.verificationStatus, 'verified')));
-
-    for (const candidate of candidates) {
-      if (input.pickupName && candidate.fullName && normaliseName(input.pickupName) === normaliseName(candidate.fullName)) {
-        return { verification: 'authorized_pickup', releasedTo: candidate.fullName, authorizedPickupId: candidate.id };
-      }
-      if (input.pickupPhone && candidate.phone) {
-        const a = digits(input.pickupPhone);
-        const b = digits(candidate.phone);
-        // Exact match, or same number with/without country prefix (2547… vs 07…).
-        if (a.length >= 9 && b.length >= 9 && (a === b || a.slice(-9) === b.slice(-9))) {
-          return {
-            verification: 'authorized_pickup',
-            releasedTo: candidate.fullName ?? input.pickupPhone,
-            authorizedPickupId: candidate.id,
-          };
-        }
-      }
-      // Named member pickups can also be matched by their member name.
-      if (input.pickupName && candidate.pickupMemberId) {
-        const [m] = await tx
-          .select({ firstName: members.firstName, lastName: members.lastName })
-          .from(members)
-          .where(eq(members.id, candidate.pickupMemberId))
-          .limit(1);
-        if (m && normaliseName(input.pickupName) === normaliseName(`${m.firstName} ${m.lastName}`)) {
-          return { verification: 'authorized_pickup', releasedTo: `${m.firstName} ${m.lastName}`, authorizedPickupId: candidate.id };
-        }
-      }
-    }
-
-    // 3. Guardian by name.
-    if (input.pickupName) {
-      const guardians = await tx
-        .select({ firstName: members.firstName, lastName: members.lastName })
-        .from(childGuardians)
-        .innerJoin(members, eq(members.id, childGuardians.guardianMemberId))
-        .where(eq(childGuardians.childId, childId));
-      const wanted = normaliseName(input.pickupName);
-      const guardian = guardians.find((g) => normaliseName(`${g.firstName} ${g.lastName}`) === wanted);
-      if (guardian) {
-        return { verification: 'guardian', releasedTo: `${guardian.firstName} ${guardian.lastName}` };
-      }
-    }
-
-    return null;
-  }
-
-  // ── Authorized pickup management ─────────────────────────────────────────
+  // ── Authorized pickup management (registry: who MAY be given codes) ─────
 
   async listPickups(tenantId: string, userId: string, childId: string) {
     return runAsTenant(this.db, tenantId, async (tx) => {
@@ -452,6 +419,7 @@ export class ChildrenService {
           checkedOutAt: childCheckins.checkedOutAt,
           releasedTo: childCheckins.releasedTo,
           releaseVerification: childCheckins.releaseVerification,
+          codeIssued: sql<boolean>`(child_checkins.pickup_code_hash IS NOT NULL AND child_checkins.pickup_code_expires_at > now())`,
           childFirstName: children.firstName,
           childLastName: children.lastName,
           classroomName: classrooms.name,

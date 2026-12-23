@@ -9,6 +9,8 @@ import request from 'supertest';
 import { Pool } from 'pg';
 import { inject } from 'vitest';
 import { AppModule } from '../src/app.module';
+import { DARAJA_CLIENT_OVERRIDE } from '../src/modules/finance/daraja.client';
+import type { DarajaClient } from '../src/modules/finance/daraja.client';
 
 export const DEMO_PASSWORD = 'Demo!1234';
 
@@ -17,14 +19,22 @@ let ipCounter = 1;
 /**
  * Boots the app the same way main.ts does for the parts that matter to the
  * tests (trusted proxy for client IPs). Global prefix /v1 included.
+ *
+ * `darajaClient` swaps in a stubbed live-mode client to drive the
+ * LIVE-mode payment verification paths (forged callbacks, provider-denied
+ * claims, outage fail-closed) without real Safaricom traffic.
  */
-export async function bootApp(): Promise<INestApplication> {
+export async function bootApp(opts?: { darajaClient?: DarajaClient }): Promise<INestApplication> {
   // Guard: the app MUST run against the dedicated API test database the
   // global setup created — never a development database.
   const ctx = testContext();
   process.env.DATABASE_URL = ctx.databaseUrl;
 
-  const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+  let builder = Test.createTestingModule({ imports: [AppModule] });
+  if (opts?.darajaClient) {
+    builder = builder.overrideProvider(DARAJA_CLIENT_OVERRIDE).useValue(opts.darajaClient);
+  }
+  const moduleRef = await builder.compile();
   const app = moduleRef.createNestApplication();
   app.setGlobalPrefix('v1');
   const expressApp = app.getHttpAdapter().getInstance() as { set: (k: string, v: unknown) => void };

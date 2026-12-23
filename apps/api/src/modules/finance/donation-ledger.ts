@@ -111,4 +111,54 @@ export async function completeDonationLedger(
   return { receiptId: receipt.id, receiptNumber: receipt.receiptNumber, journalEntryId: entry.id };
 }
 
+/**
+ * Posts the append-only MIRROR entry that reverses a completed donation's
+ * journal entry (reversals never edit posted entries — accounting rule).
+ * Must run inside the tenant transaction that flips the donation/payment
+ * status, so the DB balance trigger verifies at commit.
+ */
+export async function reverseDonationLedger(
+  tx: DbOrTx,
+  input: { tenantId: string; journalEntryId: string },
+): Promise<{ reversalEntryId: string }> {
+  const [entry] = await tx
+    .select()
+    .from(journalEntries)
+    .where(and(eq(journalEntries.id, input.journalEntryId), eq(journalEntries.tenantId, input.tenantId)))
+    .limit(1);
+  if (!entry || entry.status !== 'posted') {
+    throw new Error('Original posted journal entry not found for reversal.');
+  }
+  if (entry.reversedEntryId) {
+    throw new Error('This journal entry is already reversed.');
+  }
+
+  const lines = await tx.select().from(journalLines).where(eq(journalLines.entryId, input.journalEntryId));
+  const [reversal] = await tx
+    .insert(journalEntries)
+    .values({
+      tenantId: input.tenantId,
+      fiscalPeriodId: entry.fiscalPeriodId,
+      entryDate: new Date().toISOString().slice(0, 10),
+      reference: 'GIVING-REVERSAL',
+      description: `Reversal of: ${entry.description}`,
+      status: 'draft',
+    })
+    .returning({ id: journalEntries.id });
+  await tx.insert(journalLines).values(
+    lines.map((line) => ({
+      tenantId: input.tenantId,
+      entryId: reversal.id,
+      accountId: line.accountId,
+      debit: line.credit, // mirrored
+      credit: line.debit,
+      memo: line.memo,
+    })),
+  );
+  await tx.update(journalEntries).set({ status: 'posted', postedAt: new Date() }).where(eq(journalEntries.id, reversal.id));
+  await tx.update(journalEntries).set({ status: 'reversed', reversedEntryId: reversal.id }).where(eq(journalEntries.id, input.journalEntryId));
+
+  return { reversalEntryId: reversal.id };
+}
+
 export { CHANNEL_ACCOUNT };

@@ -66,9 +66,58 @@ append-oriented; consult the migration diff before downgrading.
 ## Rate limits
 
 - Login: 10 attempts / 10 min / IP. Register: 5 / hour. Public intake
-  forms: 5 / 10 min. Single-instance in-memory counters — when scaling the
-  API beyond one replica, move the counters to the shared cache (the
-  interface in `apps/api/src/common/rate-limit.ts` is one file).
+  forms: 5 / 10 min. M-Pesa callbacks: 120 / min / IP (reversal
+  result/timeout callbacks: 60 / min / IP).
+- Counters live in the shared PostgreSQL store (`rate_limit_counters`),
+  so every API replica sees the same window. Select the single-instance
+  memory store only for local development with `RATE_LIMIT_STORE=memory`.
+- **Degradation policy:** if the PostgreSQL store fails, the limiter fails
+  OPEN by default (per-instance memory keeps rough protection; an ERROR is
+  logged — alert on `RateLimit` errors). For deployments where abuse
+  exposure must be intolerable, set `RATE_LIMIT_FAIL_MODE=closed`: every
+  rate-limited request is rejected until the store recovers (login → 429,
+  M-Pesa callbacks → 503 so Safaricom retries). Treat limiter outages as
+  incidents either way.
+
+## Safaricom callback hardening (M-Pesa go-live checklist)
+
+1. **Verification model (primary).** A success callback is only a
+   notification: the API re-verifies the CheckoutRequestID against
+   Daraja's own STK query before any receipt or ledger entry is posted
+   (`mpesa.service.ts`). Required confirmation fields (Amount, receipt
+   number) are enforced in live mode; a callback whose claim the provider
+   denies or cannot yet confirm leaves the payment PENDING for the
+   reconciliation sweep. This is on by design — not operator-configurable.
+2. **Callback IP allowlist (defense in depth).** Set
+   `MPESA_CALLBACK_ALLOWED_IPS` to Safaricom's published callback IP
+   ranges (comma-separated exact IPs or IPv4 CIDR blocks, e.g.
+   `196.201.214.0/24, 41.90.0.1`). Requests from outside the list are
+   rejected with 403. Unset = bypass (development/simulated only — the
+   production checklist REQUIRES it). Re-check the ranges when Safaricom
+   publishes changes.
+3. **Ingress restriction (outermost layer).** Additionally restrict the
+   `/v1/payments/mpesa/*` routes to Safaricom's ASNs/IP ranges at the load
+   balancer / reverse proxy. Do not rely on the allowlist alone.
+4. **Reversals.** Full-amount only, one active reversal per payment; the
+   ledger gets an append-only mirror entry (posted entries are never
+   edited). Live reversals complete on Safaricom's reversal RESULT
+   callback; keep `MPESA_INITIATOR_NAME` / `MPESA_SECURITY_CREDENTIAL`
+   configured. Test a live reversal (and its timeout path) in the Safaricom
+   sandbox before go-live.
+5. **Reconciliation.** Schedule `POST /v1/finance/payments/mpesa/reconcile`
+   (finance office) every 5–15 minutes; it finalises payments whose
+   callbacks were missed, cancelled or timed out using Daraja's own query.
+
+## Children's check-out (one-time pickup codes)
+
+- Check-in issues the guardian a 6-digit code, shown exactly once; only
+  the salted hash is stored. Codes expire (default 14 h,
+  `CHILD_PICKUP_CODE_TTL_HOURS`) and lock after 5 wrong attempts.
+- Release requires the code. Emergencies (lost/expired/locked code) use
+  the separate `children:override` permission with a mandatory reason;
+  every release is audit-logged.
+- Staff training point: a name or phone number is never proof — the
+  system refuses it by design.
 
 ## Incident response
 

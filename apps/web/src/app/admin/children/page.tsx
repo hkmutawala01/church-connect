@@ -3,6 +3,7 @@ import { ShieldCheck } from 'lucide-react';
 import { getServerSession } from '@/lib/session';
 import { serverApi } from '@/lib/server-api';
 import { Badge, Card, CardHeader, DataTable, PageHeader } from '@church-connect/ui';
+import { CheckinBoard } from '@/components/checkin-board';
 
 export const metadata = { title: 'Children' };
 
@@ -17,19 +18,33 @@ interface ChildRow {
   mediaConsent: string | null;
 }
 
+interface CheckinRow {
+  id: string;
+  checkedInAt: string;
+  checkedOutAt: string | null;
+  releasedTo: string | null;
+  releaseVerification: string | null;
+  codeIssued: boolean;
+  childFirstName: string;
+  childLastName: string;
+  classroomName: string | null;
+}
+
 export default async function ChildrenPage() {
   const session = await getServerSession();
   if (!session) redirect('/login?next=/admin/children');
   const api = await serverApi();
   const permissions = session.permissions ?? [];
   const canSeeSafeguarding = permissions.includes('safeguarding:read');
+  const canWriteChildren = permissions.includes('children:write');
 
-  const [childrenList, classrooms, incidents] = await Promise.all([
+  const [childrenList, classrooms, incidents, checkins] = await Promise.all([
     api.childrenRegistry.list().catch(() => ({ items: [] })),
     api.childrenRegistry.classrooms().catch(() => ({ items: [] })),
     canSeeSafeguarding
       ? api.childrenRegistry.incidents().catch(() => ({ items: [] }))
       : Promise.resolve({ items: [] }),
+    api.childrenRegistry.checkins().catch(() => ({ items: [] })),
   ]);
 
   const rows: ChildRow[] = childrenList.items;
@@ -52,6 +67,13 @@ export default async function ChildrenPage() {
           </Card>
         ))}
       </div>
+
+      <CheckinBoard
+        childrenList={rows.map((child) => ({ id: child.id, name: `${child.firstName} ${child.lastName}` }))}
+        classrooms={classrooms.items.map((classroom) => ({ id: classroom.id, name: classroom.name }))}
+        initialCheckins={checkins.items as CheckinRow[]}
+        canWrite={canWriteChildren}
+      />
 
       <Card className="mt-6">
         <CardHeader title={`Children (${rows.length})`} description="Guardian and classroom assignments" />

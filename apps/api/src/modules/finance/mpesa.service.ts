@@ -1,23 +1,34 @@
 /**
  * M-Pesa giving lifecycle (Safaricom Daraja, live or simulated).
  *
- * Integrity rules:
- *   1. A member-initiated M-Pesa gift starts as PENDING — no receipt, no
- *      ledger entry, nothing counted — until Safaricom's callback CONFIRMS
- *      the payment.
- *   2. Callbacks are idempotent (payment_callbacks unique on
+ * Integrity rules (audit C1 remediation — callbacks are NOTIFICATIONS, never proof):
+ *   1. A member-initiated M-Pesa gift starts PENDING — no receipt, no
+ *      ledger entry, nothing counted — until the payment is CONFIRMED.
+ *   2. In LIVE mode a success callback alone completes nothing: the
+ *      CheckoutRequestID is independently re-verified against Daraja's own
+ *      transaction-status query BEFORE the receipt and ledger entry are
+ *      posted. A callback whose claim the provider denies (or cannot yet
+ *      confirm) leaves the payment PENDING — the reconciliation sweep is
+ *      the arbiter and re-verifies later.
+ *   3. Essential confirmation fields (Amount, MpesaReceiptNumber) are
+ *      REQUIRED in live mode; a sparse success payload is not confirmable.
+ *   4. Callbacks are idempotent (payment_callbacks unique on
  *      provider+ref+hash — a replayed callback can never double-post).
- *   3. The confirmed amount is verified against the initiated amount; a
+ *   5. The confirmed amount is verified against the initiated amount; a
  *      mismatch fails the payment and is audit-logged for review.
- *   4. The receipt + balanced journal entry are only issued after verified
+ *   6. The receipt + balanced journal entry are only issued after verified
  *      confirmation, in the same transaction that completes the donation.
+ *   7. Reversals (audit H2) post an append-only MIRROR journal entry —
+ *      completed entries are never edited — and are idempotent: at most one
+ *      active reversal per payment (DB partial unique index).
  *
  * Simulated mode (no Daraja credentials configured) keeps the exact same
  * state machine for development/CI: initiation returns a simulated
- * reference and the callback endpoint can be driven by tests.
+ * reference and the callback endpoint drives state — there is no provider
+ * to ask, so the callback is the (trusted-by-construction) confirmation.
  */
-import { Inject, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
-import { and, desc, eq, lt, sql } from 'drizzle-orm';
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
+import { and, desc, eq, lt } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import {
   type Db,
@@ -25,6 +36,7 @@ import {
   donations,
   funds,
   paymentCallbacks,
+  paymentReversals,
   paymentTransactions,
   runAsTenant,
 } from '@church-connect/database';
@@ -32,8 +44,8 @@ import { toMinorUnits, fromMinorUnits } from '@church-connect/validation';
 import { generateOpaqueToken } from '@church-connect/auth';
 import { DB } from '../../common/tokens';
 import { AuditService } from '../../common/audit.service';
-import { DarajaClient, DarajaError, loadDarajaConfig, normaliseMsisdn } from './daraja.client';
-import { completeDonationLedger } from './donation-ledger';
+import { DarajaClient, DarajaError, loadDarajaConfig, normaliseMsisdn, DARAJA_CLIENT_OVERRIDE } from './daraja.client';
+import { completeDonationLedger, reverseDonationLedger } from './donation-ledger';
 
 /** Safaricom STK transaction limits (KES) — enforced before initiation. */
 const MPESA_MIN_MINOR = 100; // KES 1.00
@@ -54,9 +66,13 @@ export class MpesaService {
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly audit: AuditService,
+    /** Test seam: a stubbed Daraja client to drive LIVE-mode verification paths. */
+    @Optional()
+    @Inject(DARAJA_CLIENT_OVERRIDE)
+    clientOverride?: DarajaClient | null,
   ) {
     const config = loadDarajaConfig();
-    this.liveClient = config ? new DarajaClient(config) : null;
+    this.liveClient = clientOverride ?? (config ? new DarajaClient(config) : null);
   }
 
   get mode(): 'live' | 'simulated' {
@@ -197,9 +213,11 @@ export class MpesaService {
   }
 
   /**
-   * Safaricom callback (POST /v1/payments/mpesa/callback/:tenantId).
-   * Always answers 200 {ResultCode:0} unless the payload is malformed, so
-   * Safaricom does not retry forever; unknown refs are logged and accepted.
+   * Safaricom callback (POST /v1/payments/mpesa/callback/:tenantId) — a
+   * NOTIFICATION, not proof. In live mode a success claim is completed ONLY
+   * after Daraja's own transaction-status query confirms it. Always answers
+   * 200 {ResultCode:0} unless the payload is malformed, so Safaricom does
+   * not retry forever; unknown refs are logged and accepted.
    */
   async handleCallback(tenantId: string, rawBody: unknown): Promise<{ ResultCode: number; ResultDesc: string }> {
     const cb = this.parseCallback(rawBody);
@@ -224,8 +242,8 @@ export class MpesaService {
     });
     if (!firstSeen) return { ResultCode: 0, ResultDesc: 'Duplicate callback — already processed' };
 
-    const outcome = await runAsTenant(this.db, tenantId, async (tx) => {
-      const [payment] = await tx
+    const payment = await runAsTenant(this.db, tenantId, async (tx) => {
+      const [row] = await tx
         .select({
           id: paymentTransactions.id,
           donationId: paymentTransactions.donationId,
@@ -241,41 +259,151 @@ export class MpesaService {
           ),
         )
         .limit(1);
-      if (!payment || !payment.donationId) return { kind: 'unknown_ref' as const };
-      if (payment.status !== 'initiated') return { kind: 'already_final' as const };
+      return row;
+    });
 
-      if (cb.resultCode === 0) {
-        // Verify the confirmed amount matches what we initiated.
-        if (cb.amount != null && Math.abs(Number(cb.amount) - Number(payment.amount)) > 0.009) {
-          await this.finalise(tx, payment.id, payment.donationId, 'failed', {
-            reason: 'amount_mismatch',
-            confirmedAmount: cb.amount,
-          });
-          return { kind: 'amount_mismatch' as const, payment };
+    if (!payment || !payment.donationId) {
+      await this.audit.record({
+        action: 'payments.mpesa.unknown_ref',
+        tenantId,
+        resourceType: 'payment_transaction',
+        resourceId: cb.checkoutRequestId,
+        metadata: { providerRef: cb.checkoutRequestId, resultCode: cb.resultCode, resultDesc: cb.resultDesc },
+      });
+      return { ResultCode: 0, ResultDesc: 'Accepted' };
+    }
+    if (payment.status !== 'initiated') {
+      // already completed / failed / reversed — nothing to do.
+      return { ResultCode: 0, ResultDesc: 'Accepted (already final)' };
+    }
+
+    // A FAILURE claim carries no financial risk (it refuses money, never
+    // moves it) — apply it directly in both modes.
+    if (cb.resultCode !== 0) {
+      await runAsTenant(this.db, tenantId, async (tx) => {
+        await this.finalise(tx, payment.id, payment.donationId!, 'failed', { reason: cb.resultDesc });
+      });
+      await this.audit.record({
+        action: 'payments.mpesa.failed',
+        tenantId,
+        resourceType: 'payment_transaction',
+        resourceId: payment.id,
+        metadata: { providerRef: cb.checkoutRequestId, resultCode: cb.resultCode, resultDesc: cb.resultDesc },
+      });
+      return { ResultCode: 0, ResultDesc: 'Accepted' };
+    }
+
+    // ── SUCCESS claim ── independently verify before any money moves. ──────
+    let verification:
+      | { kind: 'confirmed'; receipt?: string }
+      | { kind: 'not_confirmable'; reason: string; detail: Record<string, unknown> };
+
+    if (this.liveClient) {
+      // Essential confirmation fields are REQUIRED in live mode — a sparse
+      // success payload is not confirmable.
+      if (cb.amount == null || cb.mpesaReceiptNumber == null) {
+        verification = {
+          kind: 'not_confirmable',
+          reason: 'incomplete_callback',
+          detail: { hasAmount: cb.amount != null, hasReceipt: cb.mpesaReceiptNumber != null },
+        };
+      } else {
+        try {
+          const query = await this.liveClient.stkQuery(cb.checkoutRequestId);
+          if (query.resultCode === '0') {
+            // Provider confirms. Cross-check receipts when the query exposes one.
+            if (
+              query.mpesaReceiptNumber &&
+              cb.mpesaReceiptNumber &&
+              query.mpesaReceiptNumber !== cb.mpesaReceiptNumber
+            ) {
+              verification = {
+                kind: 'not_confirmable',
+                reason: 'receipt_mismatch',
+                detail: { callbackReceipt: cb.mpesaReceiptNumber, queryReceipt: query.mpesaReceiptNumber },
+              };
+            } else {
+              verification = { kind: 'confirmed', receipt: query.mpesaReceiptNumber ?? cb.mpesaReceiptNumber };
+            }
+          } else {
+            // The PROVIDER denies the success the callback claims. Do not
+            // complete AND do not destroy the payment: leave it pending for
+            // the reconciliation sweep (the provider is re-queried there).
+            verification = {
+              kind: 'not_confirmable',
+              reason: 'provider_query_denied',
+              detail: { queryResultCode: query.resultCode, queryResultDesc: query.resultDesc },
+            };
+          }
+        } catch (err) {
+          if (err instanceof DarajaError) {
+            // Daraja unreachable — FAIL CLOSED: nothing completes while we
+            // cannot verify. The payment stays pending; reconciliation
+            // re-verifies when Daraja recovers.
+            verification = { kind: 'not_confirmable', reason: 'verification_unavailable', detail: { error: err.message } };
+          } else {
+            throw err;
+          }
         }
-        const ledger = await this.completePayment(tx, tenantId, payment.id, payment.donationId, cb.mpesaReceiptNumber);
-        return { kind: 'completed' as const, payment, ledger };
       }
+    } else {
+      // Simulated mode: no provider to ask — the callback IS the trusted
+      // confirmation (by construction: only tests/dev drive it).
+      verification = { kind: 'confirmed', receipt: cb.mpesaReceiptNumber };
+    }
 
-      await this.finalise(tx, payment.id, payment.donationId, 'failed', { reason: cb.resultDesc });
-      return { kind: 'failed' as const, payment };
+    if (verification.kind === 'not_confirmable') {
+      // Never 4xx/5xx to Safaricom (it would retry forever); the payment
+      // simply stays `initiated` and the audit trail carries the mismatch.
+      await this.audit.record({
+        action: 'payments.mpesa.callback_not_confirmable',
+        tenantId,
+        resourceType: 'payment_transaction',
+        resourceId: payment.id,
+        metadata: { providerRef: cb.checkoutRequestId, ...verification.detail, reason: verification.reason },
+      });
+      return { ResultCode: 0, ResultDesc: 'Accepted — held for verification' };
+    }
+
+    const receipt = verification.receipt;
+    const outcome = await runAsTenant(this.db, tenantId, async (tx) => {
+      // Re-check status: a concurrent reconciliation may have completed this
+      // payment while we were verifying (or vice versa) — exactly once wins.
+      const [fresh] = await tx
+        .select({ status: paymentTransactions.status })
+        .from(paymentTransactions)
+        .where(eq(paymentTransactions.id, payment.id))
+        .limit(1);
+      if (fresh?.status !== 'initiated') return { kind: 'already_final' as const };
+
+      // Verify the confirmed amount matches what we initiated.
+      if (cb.amount != null && Math.abs(Number(cb.amount) - Number(payment.amount)) > 0.009) {
+        await this.finalise(tx, payment.id, payment.donationId!, 'failed', {
+          reason: 'amount_mismatch',
+          confirmedAmount: cb.amount,
+        });
+        return { kind: 'amount_mismatch' as const, payment };
+      }
+      const ledger = await this.completePayment(tx, tenantId, payment.id, payment.donationId!, receipt);
+      return { kind: 'completed' as const, payment, ledger };
     });
 
     const auditAction =
       outcome.kind === 'completed' ? 'payments.mpesa.completed'
-      : outcome.kind === 'failed' ? 'payments.mpesa.failed'
       : outcome.kind === 'amount_mismatch' ? 'payments.mpesa.amount_mismatch'
-      : 'payments.mpesa.unknown_ref';
-    await this.audit.record({
-      action: auditAction,
-      tenantId,
-      resourceType: 'payment_transaction',
-      resourceId: 'payment' in outcome && outcome.payment ? outcome.payment.id : cb.checkoutRequestId,
-      metadata:
-        outcome.kind === 'completed'
-          ? { providerRef: cb.checkoutRequestId, receiptNumber: outcome.ledger.receiptNumber, mpesaReceiptNumber: cb.mpesaReceiptNumber }
-          : { providerRef: cb.checkoutRequestId, resultCode: cb.resultCode, resultDesc: cb.resultDesc },
-    });
+      : 'payments.mpesa.already_final';
+    if (outcome.kind !== 'already_final') {
+      await this.audit.record({
+        action: auditAction,
+        tenantId,
+        resourceType: 'payment_transaction',
+        resourceId: outcome.payment.id,
+        metadata:
+          outcome.kind === 'completed'
+            ? { providerRef: cb.checkoutRequestId, receiptNumber: outcome.ledger.receiptNumber, mpesaReceiptNumber: cb.mpesaReceiptNumber, verifiedBy: 'daraja_stk_query' }
+            : { providerRef: cb.checkoutRequestId, resultCode: cb.resultCode, resultDesc: cb.resultDesc },
+      });
+    }
 
     return { ResultCode: 0, ResultDesc: 'Accepted' };
   }
@@ -354,7 +482,252 @@ export class MpesaService {
     return { mode: this.mode, checked: stale.length, completed, failed, stillPending };
   }
 
+  // ── Reversals (audit H2) ─────────────────────────────────────────────────
+
+  /**
+   * Request a FULL-amount reversal of a completed M-Pesa payment from the
+   * finance back office. Idempotent: at most one active reversal per payment
+   * (DB partial unique index → 409 on duplicates).
+   *
+   * Simulated mode completes immediately (contra ledger entry posted,
+   * donation + payment marked `reversed`). Live mode asks Daraja to reverse
+   * and completes when Safaricom's reversal RESULT callback confirms.
+   */
+  async requestReversal(tenantId: string, userId: string, paymentId: string, input: { reason: string }) {
+    const payment = await runAsTenant(this.db, tenantId, async (tx) => {
+      const [row] = await tx
+        .select({
+          id: paymentTransactions.id,
+          donationId: paymentTransactions.donationId,
+          status: paymentTransactions.status,
+          amount: paymentTransactions.amount,
+          providerRef: paymentTransactions.providerRef,
+          payload: paymentTransactions.payload,
+        })
+        .from(paymentTransactions)
+        .where(and(eq(paymentTransactions.id, paymentId), eq(paymentTransactions.tenantId, tenantId)))
+        .limit(1);
+      return row;
+    }, userId);
+    if (!payment) throw new NotFoundException('Payment not found.');
+    if (payment.status !== 'completed') {
+      throw new ConflictException(`Only completed payments can be reversed (current status: ${payment.status}).`);
+    }
+    if (!payment.donationId) throw new ConflictException('Payment is not linked to a donation.');
+
+    const payload = this.parsePayload(payment.payload);
+    const mpesaReceipt = payload.mpesaReceiptNumber as string | undefined;
+    const journalEntryId = payload.journalEntryId as string | undefined;
+    if (!mpesaReceipt || !journalEntryId) {
+      throw new BadRequestException(
+        'This payment predates the ledger-link payload — post the mirror entry manually via the accounting module.',
+      );
+    }
+
+    // One active reversal per payment (unique partial index).
+    let reversalId: string;
+    try {
+      const created = await runAsTenant(this.db, tenantId, async (tx) => {
+        const [row] = await tx
+          .insert(paymentReversals)
+          .values({
+            tenantId,
+            paymentId: payment.id,
+            donationId: payment.donationId!,
+            provider: 'mpesa',
+            amount: payment.amount,
+            providerTxnId: mpesaReceipt,
+            reason: input.reason,
+            status: 'requested',
+          })
+          .returning({ id: paymentReversals.id });
+        return row;
+      }, userId);
+      reversalId = created.id;
+    } catch {
+      await this.audit.record({
+        action: 'payments.mpesa.reversal_duplicate_rejected',
+        tenantId,
+        actorId: userId,
+        resourceType: 'payment_reversal',
+        resourceId: paymentId,
+        metadata: { reason: input.reason },
+      });
+      throw new ConflictException('A reversal is already active for this payment.');
+    }
+
+    await this.audit.record({
+      action: 'payments.mpesa.reversal_requested',
+      tenantId,
+      actorId: userId,
+      resourceType: 'payment_reversal',
+      resourceId: reversalId,
+      metadata: { paymentId: payment.id, donationId: payment.donationId, amount: payment.amount, providerTxnId: mpesaReceipt, reason: input.reason, mode: this.mode },
+    });
+
+    if (this.liveClient) {
+      // Live: ask Safaricom. The reversal completes on Safaricom's RESULT
+      // callback (see handleReversalResult); a rejected request marks the
+      // reversal `failed` so it can be re-requested.
+      try {
+        await this.liveClient.reverse({
+          transactionId: mpesaReceipt,
+          amountMinor: toMinorUnits(payment.amount),
+          receiverShortcode: this.liveClient.shortcode,
+          remarks: input.reason,
+        });
+      } catch (err) {
+        await runAsTenant(this.db, tenantId, async (tx) => {
+          await tx
+            .update(paymentReversals)
+            .set({ status: 'failed' })
+            .where(eq(paymentReversals.id, reversalId));
+        }, userId);
+        await this.audit.record({
+          action: 'payments.mpesa.reversal_request_failed',
+          tenantId,
+          actorId: userId,
+          resourceType: 'payment_reversal',
+          resourceId: reversalId,
+          metadata: { paymentId: payment.id, error: (err as Error).message },
+        });
+        throw new ServiceUnavailableException(`Daraja rejected the reversal request: ${(err as Error).message}`);
+      }
+      return { reversalId, status: 'requested', mode: this.mode };
+    }
+
+    // Simulated: no provider handshake — complete the reversal now.
+    await this.completeReversal(tenantId, reversalId);
+    return { reversalId, status: 'completed', mode: this.mode };
+  }
+
+  /**
+   * Safaricom reversal RESULT callback (live mode): completes the reversal
+   * (contra ledger entry + donation/payment `reversed`) on ResultCode 0,
+   * marks it failed otherwise. Same notification-not-proof trust model as
+   * the payment callback — the ledger only moves on Safaricom's own result.
+   */
+  async handleReversalResult(tenantId: string, rawBody: unknown): Promise<{ ResultCode: number; ResultDesc: string }> {
+    const result = (rawBody as { Result?: Record<string, unknown> })?.Result;
+    const resultCode = Number(result?.ResultCode ?? 1);
+    const resultDesc = String(result?.ResultDesc ?? '');
+    const transactionId = typeof result?.TransactionID === 'string' ? result.TransactionID : undefined;
+    if (!transactionId) return { ResultCode: 0, ResultDesc: 'Accepted (unrecognised payload)' };
+
+    const reversal = await runAsTenant(this.db, tenantId, async (tx) => {
+      const [row] = await tx
+        .select({ id: paymentReversals.id, status: paymentReversals.status })
+        .from(paymentReversals)
+        .where(
+          and(
+            eq(paymentReversals.tenantId, tenantId),
+            eq(paymentReversals.providerTxnId, transactionId),
+          ),
+        )
+        .limit(1);
+      return row;
+    });
+    if (!reversal) return { ResultCode: 0, ResultDesc: 'Accepted (unknown transaction)' };
+    if (reversal.status === 'completed') return { ResultCode: 0, ResultDesc: 'Accepted (already completed)' };
+
+    if (resultCode === 0) {
+      await this.completeReversal(tenantId, reversal.id);
+    } else {
+      await runAsTenant(this.db, tenantId, async (tx) => {
+        await tx
+          .update(paymentReversals)
+          .set({ status: 'failed' })
+          .where(eq(paymentReversals.id, reversal.id));
+      });
+      await this.audit.record({
+        action: 'payments.mpesa.reversal_result_failed',
+        tenantId,
+        resourceType: 'payment_reversal',
+        resourceId: reversal.id,
+        metadata: { transactionId, resultCode, resultDesc },
+      });
+    }
+    return { ResultCode: 0, ResultDesc: 'Accepted' };
+  }
+
+  /** Safaricom queue-timeout callback for reversals: acknowledge and hold. */
+  async handleReversalTimeout(tenantId: string, rawBody: unknown): Promise<{ ResultCode: number; ResultDesc: string }> {
+    const result = (rawBody as { Result?: Record<string, unknown> })?.Result;
+    await this.audit.record({
+      action: 'payments.mpesa.reversal_timeout',
+      tenantId,
+      resourceType: 'payment_reversal',
+      resourceId: typeof result?.TransactionID === 'string' ? result.TransactionID : 'unknown',
+      metadata: { detail: JSON.stringify(rawBody).slice(0, 500) },
+    });
+    return { ResultCode: 0, ResultDesc: 'Accepted' };
+  }
+
+  /** Post the mirror journal entry and flip donation/payment to `reversed`. */
+  private async completeReversal(tenantId: string, reversalId: string) {
+    await runAsTenant(this.db, tenantId, async (tx) => {
+      const [reversal] = await tx
+        .select({
+          id: paymentReversals.id,
+          paymentId: paymentReversals.paymentId,
+          donationId: paymentReversals.donationId,
+          status: paymentReversals.status,
+        })
+        .from(paymentReversals)
+        .where(eq(paymentReversals.id, reversalId))
+        .limit(1);
+      if (!reversal || reversal.status === 'completed' || !reversal.donationId) return;
+
+      const [payment] = await tx
+        .select({ payload: paymentTransactions.payload, status: paymentTransactions.status })
+        .from(paymentTransactions)
+        .where(eq(paymentTransactions.id, reversal.paymentId))
+        .limit(1);
+      const journalEntryId = payment ? (this.parsePayload(payment.payload).journalEntryId as string | undefined) : undefined;
+      if (!journalEntryId) {
+        throw new BadRequestException('Original journal entry link missing — post the mirror entry manually.');
+      }
+
+      // Append-only contra entry (posted entries are never edited).
+      await reverseDonationLedger(tx, { tenantId, journalEntryId });
+
+      await tx
+        .update(paymentTransactions)
+        .set({
+          status: 'reversed',
+          payload: JSON.stringify({
+            ...this.parsePayload(payment?.payload),
+            reversedAt: new Date().toISOString(),
+            reversalId,
+          }),
+        })
+        .where(eq(paymentTransactions.id, reversal.paymentId));
+      await tx.update(donations).set({ status: 'reversed' }).where(eq(donations.id, reversal.donationId));
+      await tx
+        .update(paymentReversals)
+        .set({ status: 'completed', completedAt: new Date() })
+        .where(eq(paymentReversals.id, reversalId));
+    });
+
+    await this.audit.record({
+      action: 'payments.mpesa.reversed',
+      tenantId,
+      resourceType: 'payment_reversal',
+      resourceId: reversalId,
+      metadata: {},
+    });
+  }
+
   // ── internals ─────────────────────────────────────────────────────────────
+
+  private parsePayload(raw: string | null): Record<string, unknown> {
+    if (!raw) return {};
+    try {
+      return JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      return {};
+    }
+  }
 
   private parseCallback(body: unknown): {
     checkoutRequestId: string;
@@ -415,16 +788,7 @@ export class MpesaService {
       .limit(1);
     if (!fund?.accountId) throw new NotFoundException('Fund account missing for donation.');
 
-    await tx
-      .update(paymentTransactions)
-      .set({
-        status: 'completed',
-        payload: sql`${paymentTransactions.payload} || ${JSON.stringify({ mpesaReceiptNumber: mpesaReceiptNumber ?? null, completedAt: new Date().toISOString() })}`,
-      })
-      .where(eq(paymentTransactions.id, paymentId));
-    await tx.update(donations).set({ status: 'completed' }).where(eq(donations.id, donationId));
-
-    return completeDonationLedger(tx, {
+    const ledger = await completeDonationLedger(tx, {
       tenantId,
       donationId: donation.id,
       fundId: fund.id,
@@ -434,6 +798,31 @@ export class MpesaService {
       channel: donation.channel,
       donationDate: donation.donationDate,
     });
+
+    // The ledger link is stored on the payment so a later reversal can post
+    // its mirror entry without guesswork. Payload merges are done in JS and
+    // written as one VALID JSON document — a text `||` concat would corrupt
+    // it (the column is text, not jsonb).
+    const [paymentRow] = await tx
+      .select({ payload: paymentTransactions.payload })
+      .from(paymentTransactions)
+      .where(eq(paymentTransactions.id, paymentId))
+      .limit(1);
+    const mergedPayload = JSON.stringify({
+      ...this.parsePayload(paymentRow?.payload),
+      mpesaReceiptNumber: mpesaReceiptNumber ?? null,
+      journalEntryId: ledger.journalEntryId,
+      receiptId: ledger.receiptId,
+      receiptNumber: ledger.receiptNumber,
+      completedAt: new Date().toISOString(),
+    });
+    await tx
+      .update(paymentTransactions)
+      .set({ status: 'completed', payload: mergedPayload })
+      .where(eq(paymentTransactions.id, paymentId));
+    await tx.update(donations).set({ status: 'completed' }).where(eq(donations.id, donationId));
+
+    return ledger;
   }
 
   /** Fail payment + donation (never touches the ledger — nothing was posted). */
@@ -444,11 +833,20 @@ export class MpesaService {
     status: 'failed',
     detail: Record<string, unknown>,
   ) {
+    const [paymentRow] = await tx
+      .select({ payload: paymentTransactions.payload })
+      .from(paymentTransactions)
+      .where(eq(paymentTransactions.id, paymentId))
+      .limit(1);
     await tx
       .update(paymentTransactions)
       .set({
         status,
-        payload: sql`${paymentTransactions.payload} || ${JSON.stringify({ failure: detail, failedAt: new Date().toISOString() })}`,
+        payload: JSON.stringify({
+          ...this.parsePayload(paymentRow?.payload),
+          failure: detail,
+          failedAt: new Date().toISOString(),
+        }),
       })
       .where(eq(paymentTransactions.id, paymentId));
     await tx.update(donations).set({ status: 'failed' }).where(eq(donations.id, donationId));
