@@ -83,4 +83,4 @@ deletion workflow, audit trail) they rely on.
 - Push: registry RLS, no cross-account takeover, campaign fan-out with stubbed relay asserting title/body-only payloads, DeviceNotRegistered purge + audit (test/push-devices.test.ts).
 - Automations: rule CRUD + idempotent evaluateRule on a real overdue follow-up (test/automations-insights.test.ts).
 - Assistant: permitted question answered from live data; giving question REFUSED for a branch pastor with the exact permission name; members 403 at the route.
-- Playwright specs provided but NOT executed here (needs `npx playwright install chromium` + running stack).
+- Playwright E2E EXECUTED: 2/2 green against the production build (public home + staff login → admin KPIs); dev-mode hydration race documented in the spec. MFA wizard, assistant panel (live answer from seeded data), branch comparison and automations pages verified in a live browser session — one real bug found and fixed (browserApi re-instantiation resetting the MFA wizard).

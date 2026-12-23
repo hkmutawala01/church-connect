@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Copy, Download, KeyRound, Loader2, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { Badge, Button, Card, CardHeader, FormField, Input } from '@church-connect/ui';
 import { browserApi } from '@/lib/api';
@@ -14,7 +14,9 @@ type Phase =
   | { step: 'on'; status: MfaStatus };
 
 export function MfaWizard() {
-  const api = browserApi();
+  // Stable instance: a new one per render would recreate the refresh
+  // callback and re-fire the status effect, resetting the wizard mid-flight.
+  const api = useMemo(() => browserApi(), []);
   const [phase, setPhase] = useState<Phase>({ step: 'loading' });
   const [code, setCode] = useState('');
   const [password, setPassword] = useState('');

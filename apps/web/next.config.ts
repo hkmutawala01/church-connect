@@ -14,7 +14,7 @@ const nextConfig: NextConfig = {
     ];
   },
   // The preview gateway forwards a different host header in development.
-  allowedDevOrigins: ['*'],
+  allowedDevOrigins: ['127.0.0.1', 'localhost', '*.space-z.ai'],
 };
 
 export default nextConfig;
