@@ -50,6 +50,19 @@ data:
   # Public base URL Safaricom calls back into after an STK push.
   MPESA_ENV: "production"
   MPESA_CALLBACK_BASE_URL: "https://api.churchconnect.example"
+  # REQUIRED whenever the live M-Pesa credentials in the secret are filled
+  # in: the API REFUSES TO BOOT in production with live credentials and no
+  # allowlist (loadAppConfig enforces it). Replace with Safaricom's current
+  # published callback ranges before go-live and re-check them on every
+  # Safaricom infrastructure notice.
+  MPESA_CALLBACK_ALLOWED_IPS: "196.201.214.0/24, 41.90.0.1"
+  # Production limiter policy: while the shared PostgreSQL counter store is
+  # down, protected endpoints reject requests (login 429, Safaricom
+  # callbacks 503) instead of weakening. This mirrors the production default
+  # baked into the service; stated explicitly so operators see it.
+  RATE_LIMIT_FAIL_MODE: "closed"
+  # Lifetime (hours) of the one-time child pickup code issued at check-in.
+  CHILD_PICKUP_CODE_TTL_HOURS: "14"
 ---
 apiVersion: apps/v1
 kind: Deployment

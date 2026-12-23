@@ -92,13 +92,16 @@ function darajaCallback(checkoutRequestId: string, opts: { resultCode?: number; 
 class FakeDaraja {
   shortcode = '174379';
   private pushCounter = 0;
+  private reversalCounter = 0;
   queries: string[] = [];
   stkQueryResult: { resultCode: string; resultDesc: string; mpesaReceiptNumber?: string } | Error = {
     resultCode: '0',
     resultDesc: 'The service request processed successfully.',
     mpesaReceiptNumber: 'NLJ7X61XYZ',
   };
-  reversals: { transactionId: string; amountMinor: number }[] = [];
+  reversals: { transactionId: string; amountMinor: number; tenantId: string }[] = [];
+  /** Conversation ids handed back by the provider for the last reverse() call. */
+  lastReversalIds: { conversationId: string; originatorConversationId: string } | null = null;
 
   async stkPush(input: { amountMinor: number; phone: string; tenantId: string }) {
     this.pushCounter += 1;
@@ -115,8 +118,14 @@ class FakeDaraja {
     return this.stkQueryResult;
   }
 
-  async reverse(input: { transactionId: string; amountMinor: number }) {
+  async reverse(input: { transactionId: string; amountMinor: number; tenantId: string }) {
     this.reversals.push(input);
+    this.reversalCounter += 1;
+    this.lastReversalIds = {
+      conversationId: `AG_CONV_${this.reversalCounter}`,
+      originatorConversationId: `AG_ORIG_${this.reversalCounter}`,
+    };
+    return this.lastReversalIds;
   }
 }
 
@@ -407,7 +416,40 @@ describe('LIVE-mode callback verification (stubbed Daraja)', () => {
     expect(Number(state.receipt_count)).toBe(0);
   });
 
-  it('completes a LIVE-mode reversal when Safaricom\'s result callback confirms', async () => {
+  it('records receipt provenance: provider-confirmed vs callback-supplied', async () => {
+    const pool = ownerPool();
+    try {
+      // 1) Query exposes the receipt → provider-confirmed reference.
+      const providerReceipt = await startLiveGift('510');
+      await request(liveApp.getHttpServer())
+        .post(`/v1/payments/mpesa/callback/${tenants.hkm}`)
+        .send(darajaCallback(providerReceipt.providerRef, { amount: 510, receipt: 'NLJ7X61XYZ' }));
+      const { rows: a } = await pool.query(
+        "SELECT payload::jsonb->>'mpesaReceiptProvenance' AS p, payload::jsonb->>'mpesaReceiptNumber' AS r FROM payment_transactions WHERE id = $1",
+        [providerReceipt.paymentId],
+      );
+      expect(a[0].p).toBe('provider_query');
+      expect(a[0].r).toBe('NLJ7X61XYZ');
+
+      // 2) Query confirms the transaction but exposes no receipt → the
+      //    callback-supplied number is used, and FLAGGED as such.
+      fake.stkQueryResult = { resultCode: '0', resultDesc: 'The service request processed successfully.' };
+      const callbackReceipt = await startLiveGift('520');
+      await request(liveApp.getHttpServer())
+        .post(`/v1/payments/mpesa/callback/${tenants.hkm}`)
+        .send(darajaCallback(callbackReceipt.providerRef, { amount: 520, receipt: 'CALLBK12345' }));
+      const { rows: b } = await pool.query(
+        "SELECT payload::jsonb->>'mpesaReceiptProvenance' AS p, payload::jsonb->>'mpesaReceiptNumber' AS r FROM payment_transactions WHERE id = $1",
+        [callbackReceipt.paymentId],
+      );
+      expect(b[0].p).toBe('callback');
+      expect(b[0].r).toBe('CALLBK12345');
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it('completes a LIVE-mode reversal only when the result echoes the provider conversation binding', async () => {
     // Genuine payment first (query confirms).
     const gift = await startLiveGift('900');
     await request(liveApp.getHttpServer())
@@ -416,7 +458,8 @@ describe('LIVE-mode callback verification (stubbed Daraja)', () => {
     const completed = await donationState(gift.donationId);
     expect(completed.donation_status).toBe('completed');
 
-    // Treasurer requests the reversal; Daraja (stub) is asked.
+    // Treasurer requests the reversal; Daraja (stub) is asked — with the
+    // TENANT so the provider's callback URLs are tenant-scoped.
     const treasurer = await loginAs(liveApp, 'treasurer@hkm.example', tenants.hkm);
     const reverse = await authed(liveApp, treasurer).post(`/v1/finance/payments/mpesa/${gift.paymentId}/reverse`, {
       reason: 'Duplicate gift — member entered the amount twice',
@@ -425,16 +468,150 @@ describe('LIVE-mode callback verification (stubbed Daraja)', () => {
     expect(reverse.body.status).toBe('requested'); // live: waits for Safaricom
     expect(fake.reversals).toHaveLength(1);
     expect(fake.reversals[0].transactionId).toBe('NLJ7X61XYZ');
+    expect(fake.reversals[0].tenantId).toBe(tenants.hkm); // URLs are tenant-scoped
+    expect(fake.lastReversalIds).toBeTruthy();
 
-    // Safaricom's reversal RESULT callback confirms → contra entry posted.
+    // FORGED result: quotes the right TransactionID but cannot echo the
+    // OriginatorConversationID the provider generated for OUR request.
+    // Nothing moves — the reversal stays `requested`.
+    const forged = await request(liveApp.getHttpServer())
+      .post(`/v1/payments/mpesa/reversal-result/${tenants.hkm}`)
+      .send({
+        Result: {
+          ResultCode: 0,
+          ResultDesc: 'The service request is processed successfully.',
+          TransactionID: 'NLJ7X61XYZ',
+          OriginatorConversationID: 'AG_FORGED_NOT_OURS',
+        },
+      });
+    expect(forged.status).toBe(200); // 200 to Safaricom, but nothing changed:
+    const afterForged = await donationState(gift.donationId);
+    expect(afterForged.donation_status).toBe('completed'); // NOT reversed
+    expect(afterForged.payment_status).toBe('completed');
+
+    const pool = ownerPool();
+    try {
+      const audit = await pool.query(
+        "SELECT count(*)::int AS n FROM audit_logs WHERE action = 'payments.mpesa.reversal_result_unverified'",
+      );
+      expect(Number(audit.rows[0].n)).toBeGreaterThanOrEqual(1);
+    } finally {
+      await pool.end();
+    }
+
+    // The GENUINE result echoes the binding → contra entry posted.
     const result = await request(liveApp.getHttpServer())
       .post(`/v1/payments/mpesa/reversal-result/${tenants.hkm}`)
-      .send({ Result: { ResultCode: 0, ResultDesc: 'The service request is processed successfully.', TransactionID: 'NLJ7X61XYZ' } });
+      .send({
+        Result: {
+          ResultCode: 0,
+          ResultDesc: 'The service request is processed successfully.',
+          TransactionID: 'NLJ7X61XYZ',
+          OriginatorConversationID: fake.lastReversalIds!.originatorConversationId,
+        },
+      });
     expect(result.status).toBe(200);
 
     const state = await donationState(gift.donationId);
     expect(state.donation_status).toBe('reversed');
     expect(state.payment_status).toBe('reversed');
+  });
+
+  it('marks a provider-refused reversal result as failed (with the binding)', async () => {
+    const gift = await startLiveGift('910');
+    await request(liveApp.getHttpServer())
+      .post(`/v1/payments/mpesa/callback/${tenants.hkm}`)
+      .send(darajaCallback(gift.providerRef, { amount: 910 }));
+    expect((await donationState(gift.donationId)).donation_status).toBe('completed');
+
+    const treasurer = await loginAs(liveApp, 'treasurer@hkm.example', tenants.hkm);
+    await authed(liveApp, treasurer).post(`/v1/finance/payments/mpesa/${gift.paymentId}/reverse`, {
+      reason: 'Wrong amount — member asked to undo this gift',
+    });
+
+    const result = await request(liveApp.getHttpServer())
+      .post(`/v1/payments/mpesa/reversal-result/${tenants.hkm}`)
+      .send({
+        Result: {
+          ResultCode: 2001,
+          ResultDesc: 'Reversal was declined',
+          TransactionID: 'NLJ7X61XYZ',
+          OriginatorConversationID: fake.lastReversalIds!.originatorConversationId,
+        },
+      });
+    expect(result.status).toBe(200);
+
+    // Donation stays completed (only the reversal attempt failed).
+    const state = await donationState(gift.donationId);
+    expect(state.donation_status).toBe('completed');
+    expect(state.payment_status).toBe('completed');
+  });
+});
+
+// ── Reversal callback URL routing (audit round 2, H2) ──────────────────────
+
+describe('reversal callback URLs match the registered API routes', () => {
+  it('generates tenant-scoped URLs that actually route (real DarajaClient, stubbed fetch)', async () => {
+    const calls: { url: string; body: string }[] = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: unknown, init?: { body?: string }) => {
+      calls.push({ url: String(url), body: init?.body ?? '' });
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            access_token: 'stub-token',
+            expires_in: '3599',
+            ConversationID: 'AG_CONV_STUB',
+            OriginatorCoversationID: 'AG_ORIG_STUB',
+            ResponseCode: '0',
+            ResponseDescription: 'Accept the service request successfully.',
+          }),
+      } as unknown as Response;
+    }) as unknown as typeof fetch;
+
+    let requestResult: { originatorConversationId?: string };
+    try {
+      const client = new DarajaClient({
+        environment: 'sandbox',
+        consumerKey: 'key',
+        consumerSecret: 'secret',
+        shortcode: '174379',
+        passkey: 'passkey',
+        callbackBaseUrl: 'https://api.church.example/',
+        initiatorName: 'testinitiator',
+        securityCredential: 'credential',
+      });
+      requestResult = await client.reverse({
+        transactionId: 'NLJ7X61XYZ',
+        amountMinor: 50000,
+        receiverShortcode: '174379',
+        remarks: 'Route-shape verification',
+        tenantId: tenants.hkm,
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    expect(requestResult.originatorConversationId).toBe('AG_ORIG_STUB');
+
+    const reversalCall = calls.find((c) => c.url.includes('/mpesa/reversal/v1/request'));
+    expect(reversalCall).toBeTruthy();
+    const body = JSON.parse(reversalCall!.body) as { ResultURL: string; QueueTimeoutURL: string };
+    // Tenant-scoped, exactly matching the controller routes with :tenantId.
+    expect(body.ResultURL).toBe(`https://api.church.example/v1/payments/mpesa/reversal-result/${tenants.hkm}`);
+    expect(body.QueueTimeoutURL).toBe(`https://api.church.example/v1/payments/mpesa/reversal-timeout/${tenants.hkm}`);
+
+    // The generated paths must actually resolve on the running app — a
+    // non-tenant URL (the round-1 bug) would 404 here.
+    const resultPath = new URL(body.ResultURL).pathname;
+    const timeoutPath = new URL(body.QueueTimeoutURL).pathname;
+    const r1 = await request(app.getHttpServer())
+      .post(resultPath)
+      .send({ Result: { ResultCode: 0, ResultDesc: 'x', TransactionID: 'UNKNOWN_TXN', OriginatorConversationID: 'x' } });
+    expect(r1.status).toBe(200);
+    const r2 = await request(app.getHttpServer()).post(timeoutPath).send({});
+    expect(r2.status).toBe(200);
   });
 });
 

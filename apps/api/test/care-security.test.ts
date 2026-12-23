@@ -194,6 +194,40 @@ describe('secure children check-in / check-out (one-time pickup codes)', () => {
     expect(res.status).toBe(409);
   });
 
+  it('releases EXACTLY ONCE under two simultaneous checkouts with the same code', async () => {
+    // Regression (audit round 2, H1): the release must be an atomic
+    // conditional UPDATE, so a duplicate concurrent request — even with the
+    // SAME valid code — can never also release the child.
+    const worker = await loginAs(app, 'children@hkm.example', tenants.hkm);
+    const checkin = await authed(app, worker).post('/v1/children/checkins', { childId });
+    const { id, pickupCode } = checkin.body;
+
+    const body = { pickupCode, collectedByName: 'Carol Mwangi' };
+    const [first, second] = await Promise.all([
+      authed(app, worker).patch(`/v1/children/checkins/${id}/checkout`, body),
+      authed(app, worker).patch(`/v1/children/checkins/${id}/checkout`, body),
+    ]);
+    const statuses = [first.status, second.status].sort();
+    expect(statuses).toEqual([200, 409]); // exactly one release, one conflict
+
+    // Database truth: released once, by the code, with ONE audit entry.
+    const row = await checkinRow(id);
+    expect(row.checked_out_at).toBeTruthy();
+    expect(row.release_verification).toBe('pickup_code');
+    expect(row.pickup_code_hash).toBeNull();
+
+    const pool = ownerPool();
+    try {
+      const { rows } = await pool.query(
+        "SELECT count(*)::int AS n FROM audit_logs WHERE action = 'children.checkout' AND resource_id = $1",
+        [id],
+      );
+      expect(rows[0].n).toBe(1);
+    } finally {
+      await pool.end();
+    }
+  });
+
   it('refuses an EXPIRED code (fail closed, override is the exit)', async () => {
     const worker = await loginAs(app, 'children@hkm.example', tenants.hkm);
     const checkin = await authed(app, worker).post('/v1/children/checkins', { childId });

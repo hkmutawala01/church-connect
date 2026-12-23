@@ -1,0 +1,99 @@
+name: Web E2E (Playwright)
+
+# Browser-level end-to-end checks (audit round 2, priority 4): the API
+# integration suites already exercise the real NestJS app + PostgreSQL;
+# this workflow additionally proves the PRODUCTION web build renders and
+# the core user journeys work in a real Chromium.
+#
+# Device/native release builds (Android/iOS) are intentionally NOT here —
+# see mobile.yaml for the mobile source-integrity workflow.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  web-e2e:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: church_connect
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/church_connect
+      DATABASE_OWNER_URL: postgres://postgres:postgres@127.0.0.1:5432/church_connect
+      JWT_SECRET: e2e-ci-secret-e2e-ci-secret-e2e-ci-secret
+      ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef
+      DEMO_MODE: 'true'
+      NODE_ENV: test
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build packages
+        run: pnpm build
+
+      - name: Apply migrations & policies
+        run: pnpm db:migrate
+
+      - name: Seed demo data
+        run: pnpm db:seed
+
+      - name: Build the web app (production)
+        run: pnpm --filter @church-connect/web build
+
+      - name: Start API (background)
+        run: |
+          pnpm dev:api &
+          for i in $(seq 1 60); do
+            curl -sf http://127.0.0.1:4000/v1/health && break
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:4000/v1/health
+
+      - name: Start web production server (background)
+        run: |
+          pnpm --filter @church-connect/web exec next start -p 3000 &
+          for i in $(seq 1 60); do
+            curl -sf -o /dev/null http://127.0.0.1:3000/ && break
+            sleep 1
+          done
+          curl -sf -o /dev/null http://127.0.0.1:3000/
+
+      - name: Run Playwright (Chromium)
+        working-directory: apps/web
+        run: npx playwright install --with-deps chromium && npx playwright test
+
+      - name: Upload traces on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-traces
+          path: apps/web/test-results/
+          retention-days: 7

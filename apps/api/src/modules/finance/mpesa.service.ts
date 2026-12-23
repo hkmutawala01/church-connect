@@ -295,7 +295,7 @@ export class MpesaService {
 
     // ── SUCCESS claim ── independently verify before any money moves. ──────
     let verification:
-      | { kind: 'confirmed'; receipt?: string }
+      | { kind: 'confirmed'; receipt?: string; receiptProvenance: 'provider_query' | 'callback' | 'simulated' }
       | { kind: 'not_confirmable'; reason: string; detail: Record<string, unknown> };
 
     if (this.liveClient) {
@@ -322,8 +322,16 @@ export class MpesaService {
                 reason: 'receipt_mismatch',
                 detail: { callbackReceipt: cb.mpesaReceiptNumber, queryReceipt: query.mpesaReceiptNumber },
               };
+            } else if (query.mpesaReceiptNumber) {
+              // Provider-confirmed receipt: the permanent payment reference
+              // comes from Daraja's own transaction record.
+              verification = { kind: 'confirmed', receipt: query.mpesaReceiptNumber, receiptProvenance: 'provider_query' };
             } else {
-              verification = { kind: 'confirmed', receipt: query.mpesaReceiptNumber ?? cb.mpesaReceiptNumber };
+              // Transaction confirmed by the provider, but the receipt
+              // number itself is only callback-supplied metadata — keep the
+              // distinction in the payload so later reconciliation can
+              // re-verify it against an authoritative record.
+              verification = { kind: 'confirmed', receipt: cb.mpesaReceiptNumber, receiptProvenance: 'callback' };
             }
           } else {
             // The PROVIDER denies the success the callback claims. Do not
@@ -349,7 +357,7 @@ export class MpesaService {
     } else {
       // Simulated mode: no provider to ask — the callback IS the trusted
       // confirmation (by construction: only tests/dev drive it).
-      verification = { kind: 'confirmed', receipt: cb.mpesaReceiptNumber };
+      verification = { kind: 'confirmed', receipt: cb.mpesaReceiptNumber, receiptProvenance: 'simulated' };
     }
 
     if (verification.kind === 'not_confirmable') {
@@ -384,8 +392,8 @@ export class MpesaService {
         });
         return { kind: 'amount_mismatch' as const, payment };
       }
-      const ledger = await this.completePayment(tx, tenantId, payment.id, payment.donationId!, receipt);
-      return { kind: 'completed' as const, payment, ledger };
+      const ledger = await this.completePayment(tx, tenantId, payment.id, payment.donationId!, receipt, verification.receiptProvenance);
+      return { kind: 'completed' as const, payment, ledger, receiptProvenance: verification.receiptProvenance };
     });
 
     const auditAction =
@@ -400,7 +408,15 @@ export class MpesaService {
         resourceId: outcome.payment.id,
         metadata:
           outcome.kind === 'completed'
-            ? { providerRef: cb.checkoutRequestId, receiptNumber: outcome.ledger.receiptNumber, mpesaReceiptNumber: cb.mpesaReceiptNumber, verifiedBy: 'daraja_stk_query' }
+            ? {
+                providerRef: cb.checkoutRequestId,
+                receiptNumber: outcome.ledger.receiptNumber,
+                mpesaReceiptNumber: cb.mpesaReceiptNumber,
+                // Distinguishes a provider-confirmed receipt from
+                // callback-supplied metadata (audit round 2 recommendation).
+                mpesaReceiptProvenance: outcome.receiptProvenance,
+                verifiedBy: this.liveClient ? 'daraja_stk_query' : 'simulated',
+              }
             : { providerRef: cb.checkoutRequestId, resultCode: cb.resultCode, resultDesc: cb.resultDesc },
       });
     }
@@ -457,7 +473,7 @@ export class MpesaService {
               .where(eq(paymentTransactions.id, payment.id))
               .limit(1);
             if (fresh?.status !== 'initiated' || !payment.donationId) return;
-            await this.completePayment(tx, tenantId, payment.id, payment.donationId, query.mpesaReceiptNumber);
+            await this.completePayment(tx, tenantId, payment.id, payment.donationId, query.mpesaReceiptNumber, 'provider_query');
           });
           completed += 1;
         } else if (query.resultCode === '1032' || query.resultCode === '1037' || query.resultCode === '2001') {
@@ -566,16 +582,29 @@ export class MpesaService {
     });
 
     if (this.liveClient) {
-      // Live: ask Safaricom. The reversal completes on Safaricom's RESULT
-      // callback (see handleReversalResult); a rejected request marks the
-      // reversal `failed` so it can be re-requested.
+      // Live: ask Safaricom — passing the tenant so BOTH callback URLs are
+      // tenant-scoped and match the API routes exactly. Safaricom's
+      // synchronous acceptance carries the OriginatorConversationID, which
+      // the RESULT callback must echo back before the ledger can move
+      // (see handleReversalResult). A rejected request marks the reversal
+      // `failed` so it can be re-requested.
       try {
-        await this.liveClient.reverse({
+        const request = await this.liveClient.reverse({
           transactionId: mpesaReceipt,
           amountMinor: toMinorUnits(payment.amount),
           receiverShortcode: this.liveClient.shortcode,
           remarks: input.reason,
+          tenantId,
         });
+        await runAsTenant(this.db, tenantId, async (tx) => {
+          await tx
+            .update(paymentReversals)
+            .set({
+              originatorConversationId: request.originatorConversationId ?? null,
+              conversationId: request.conversationId ?? null,
+            })
+            .where(eq(paymentReversals.id, reversalId));
+        }, userId);
       } catch (err) {
         await runAsTenant(this.db, tenantId, async (tx) => {
           await tx
@@ -604,19 +633,33 @@ export class MpesaService {
   /**
    * Safaricom reversal RESULT callback (live mode): completes the reversal
    * (contra ledger entry + donation/payment `reversed`) on ResultCode 0,
-   * marks it failed otherwise. Same notification-not-proof trust model as
-   * the payment callback — the ledger only moves on Safaricom's own result.
+   * marks it failed otherwise.
+   *
+   * NOT PROOF BY ITSELF (audit round 2, H3): before any ledger entry moves,
+   * the result must be bound to the reversal request WE actually made —
+   * the OriginatorConversationID Safaricom generated when we called
+   * reverse() and stored at request time. A forged success payload that
+   * merely quotes the right TransactionID but cannot echo the provider's
+   * conversation reference is logged and ignored; the reversal stays
+   * `requested` and no financial record changes. (Simulated mode never
+   * reaches this handler: it completes reversals directly, by construction.)
    */
   async handleReversalResult(tenantId: string, rawBody: unknown): Promise<{ ResultCode: number; ResultDesc: string }> {
     const result = (rawBody as { Result?: Record<string, unknown> })?.Result;
     const resultCode = Number(result?.ResultCode ?? 1);
     const resultDesc = String(result?.ResultDesc ?? '');
     const transactionId = typeof result?.TransactionID === 'string' ? result.TransactionID : undefined;
+    const originatorConversationId =
+      typeof result?.OriginatorConversationID === 'string' ? result.OriginatorConversationID : undefined;
     if (!transactionId) return { ResultCode: 0, ResultDesc: 'Accepted (unrecognised payload)' };
 
     const reversal = await runAsTenant(this.db, tenantId, async (tx) => {
       const [row] = await tx
-        .select({ id: paymentReversals.id, status: paymentReversals.status })
+        .select({
+          id: paymentReversals.id,
+          status: paymentReversals.status,
+          originatorConversationId: paymentReversals.originatorConversationId,
+        })
         .from(paymentReversals)
         .where(
           and(
@@ -629,6 +672,27 @@ export class MpesaService {
     });
     if (!reversal) return { ResultCode: 0, ResultDesc: 'Accepted (unknown transaction)' };
     if (reversal.status === 'completed') return { ResultCode: 0, ResultDesc: 'Accepted (already completed)' };
+    if (reversal.status === 'failed') return { ResultCode: 0, ResultDesc: 'Accepted (already failed)' };
+
+    // Provider binding: a reversal we requested through Daraja carries a
+    // stored OriginatorConversationID that the genuine result echoes back.
+    if (reversal.originatorConversationId && originatorConversationId !== reversal.originatorConversationId) {
+      await this.audit.record({
+        action: 'payments.mpesa.reversal_result_unverified',
+        tenantId,
+        resourceType: 'payment_reversal',
+        resourceId: reversal.id,
+        metadata: {
+          transactionId,
+          resultCode,
+          resultDesc,
+          reason: 'originator_conversation_mismatch',
+          storedOriginatorConversationId: reversal.originatorConversationId,
+        },
+      });
+      // Fail closed: nothing changes — the reversal stays `requested`.
+      return { ResultCode: 0, ResultDesc: 'Accepted — held for verification' };
+    }
 
     if (resultCode === 0) {
       await this.completeReversal(tenantId, reversal.id);
@@ -761,6 +825,7 @@ export class MpesaService {
     paymentId: string,
     donationId: string,
     mpesaReceiptNumber?: string,
+    receiptProvenance: 'provider_query' | 'callback' | 'simulated' = 'provider_query',
   ) {
     const [donation] = await tx
       .select({
@@ -811,6 +876,9 @@ export class MpesaService {
     const mergedPayload = JSON.stringify({
       ...this.parsePayload(paymentRow?.payload),
       mpesaReceiptNumber: mpesaReceiptNumber ?? null,
+      // Preserve the distinction between a provider-confirmed receipt and
+      // callback-supplied metadata (audit round 2 recommendation).
+      mpesaReceiptProvenance: receiptProvenance,
       journalEntryId: ledger.journalEntryId,
       receiptId: ledger.receiptId,
       receiptNumber: ledger.receiptNumber,

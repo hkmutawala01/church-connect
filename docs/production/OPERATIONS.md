@@ -72,12 +72,11 @@ append-oriented; consult the migration diff before downgrading.
   so every API replica sees the same window. Select the single-instance
   memory store only for local development with `RATE_LIMIT_STORE=memory`.
 - **Degradation policy:** if the PostgreSQL store fails, the limiter fails
-  OPEN by default (per-instance memory keeps rough protection; an ERROR is
-  logged — alert on `RateLimit` errors). For deployments where abuse
-  exposure must be intolerable, set `RATE_LIMIT_FAIL_MODE=closed`: every
-  rate-limited request is rejected until the store recovers (login → 429,
-  M-Pesa callbacks → 503 so Safaricom retries). Treat limiter outages as
-  incidents either way.
+  CLOSED in production (default — login → 429, M-Pesa callbacks → 503 so
+  Safaricom retries; an ERROR is logged — alert on `RateLimit` errors) and
+  OPEN in development (per-instance memory keeps rough protection, a flaky
+  local database never blocks work). An explicit `RATE_LIMIT_FAIL_MODE`
+  overrides either default. Treat limiter outages as incidents either way.
 
 ## Safaricom callback hardening (M-Pesa go-live checklist)
 
@@ -88,22 +87,29 @@ append-oriented; consult the migration diff before downgrading.
    number) are enforced in live mode; a callback whose claim the provider
    denies or cannot yet confirm leaves the payment PENDING for the
    reconciliation sweep. This is on by design — not operator-configurable.
-2. **Callback IP allowlist (defense in depth).** Set
+2. **Callback IP allowlist (defense in depth — REQUIRED).** Set
    `MPESA_CALLBACK_ALLOWED_IPS` to Safaricom's published callback IP
    ranges (comma-separated exact IPs or IPv4 CIDR blocks, e.g.
    `196.201.214.0/24, 41.90.0.1`). Requests from outside the list are
-   rejected with 403. Unset = bypass (development/simulated only — the
-   production checklist REQUIRES it). Re-check the ranges when Safaricom
-   publishes changes.
+   rejected with 403. This is not optional discipline: with live M-Pesa
+   credentials configured, the API REFUSES TO BOOT in production without
+   the allowlist (`loadAppConfig` enforces the checklist — verified by the
+   config-security test suite; the k8s manifest ships the variable).
+   Unset = bypass in development/simulated mode only. Re-check the ranges
+   when Safaricom publishes changes.
 3. **Ingress restriction (outermost layer).** Additionally restrict the
    `/v1/payments/mpesa/*` routes to Safaricom's ASNs/IP ranges at the load
    balancer / reverse proxy. Do not rely on the allowlist alone.
 4. **Reversals.** Full-amount only, one active reversal per payment; the
    ledger gets an append-only mirror entry (posted entries are never
-   edited). Live reversals complete on Safaricom's reversal RESULT
-   callback; keep `MPESA_INITIATOR_NAME` / `MPESA_SECURITY_CREDENTIAL`
-   configured. Test a live reversal (and its timeout path) in the Safaricom
-   sandbox before go-live.
+   edited). Both callback URLs are tenant-scoped and route-verified by
+   tests. Live reversals complete ONLY when Safaricom's reversal RESULT
+   callback echoes the OriginatorConversationID the provider generated for
+   OUR request (stored at request time) — a forged result quoting the
+   transaction cannot move the ledger; keep
+   `MPESA_INITIATOR_NAME` / `MPESA_SECURITY_CREDENTIAL` configured. Test a
+   live reversal (and its timeout path) in the Safaricom sandbox before
+   go-live.
 5. **Reconciliation.** Schedule `POST /v1/finance/payments/mpesa/reconcile`
    (finance office) every 5–15 minutes; it finalises payments whose
    callbacks were missed, cancelled or timed out using Daraja's own query.
@@ -113,7 +119,10 @@ append-oriented; consult the migration diff before downgrading.
 - Check-in issues the guardian a 6-digit code, shown exactly once; only
   the salted hash is stored. Codes expire (default 14 h,
   `CHILD_PICKUP_CODE_TTL_HOURS`) and lock after 5 wrong attempts.
-- Release requires the code. Emergencies (lost/expired/locked code) use
+- Release requires the code, and the release itself is an ATOMIC
+  conditional update — two simultaneous checkouts with the same code
+  release exactly once (regression-tested). Emergencies
+  (lost/expired/locked code) use
   the separate `children:override` permission with a mandatory reason;
   every release is audit-logged.
 - Staff training point: a name or phone number is never proof — the

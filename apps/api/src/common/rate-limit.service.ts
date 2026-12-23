@@ -7,15 +7,13 @@
  * RATE_LIMIT_STORE=memory (local development / unit tests) — with a loud
  * warning, because per-instance counters under-count when replicas > 1.
  *
- * Degradation policy (audit H1): when the PostgreSQL store FAILS, the
- * service either fails OPEN (default — per-instance memory keeps rough
- * protection and the church's login stays up) or fails CLOSED
- * (RATE_LIMIT_FAIL_MODE=closed — every rate-limited request is rejected
- * with `allowed:false` + `degraded:true` until the store recovers). Choose
- * `closed` when the protected endpoints' abuse exposure is intolerable
- * (e.g. live M-Pesa callbacks, brute-force-sensitive login). Either way an
- * outage is logged as an ERROR (alert on it) and `isDegraded()` exposes the
- * state for health checks.
+ * Degradation policy (audit H1 + round 2 H4): when the PostgreSQL store
+ * FAILS, the service fails OPEN (development/test default — per-instance
+ * memory keeps rough protection and the church's login stays up) or CLOSED
+ * (production default, or RATE_LIMIT_FAIL_MODE=explicit — every
+ * rate-limited request is rejected with `allowed:false` + `degraded:true`
+ * until the store recovers). Either way an outage is logged as an ERROR
+ * (alert on it) and `isDegraded()` exposes the state for health checks.
  *
  * Fixed-window semantics: `hits` inside [windowStart, windowStart+window).
  * The one-request boundary burst between windows is acceptable for these
@@ -129,7 +127,17 @@ export class RateLimitService {
     } else {
       this.store = new PostgresStore(pool);
     }
-    this.failMode = process.env.RATE_LIMIT_FAIL_MODE === 'closed' ? 'closed' : 'open';
+    // Audit round 2, H4: production defaults to fail CLOSED — during a
+    // shared-store outage, protected endpoints (login, Safaricom callbacks)
+    // reject requests instead of weakening. Development/test stays fail-open
+    // so a flaky local database never blocks work. An explicit
+    // RATE_LIMIT_FAIL_MODE overrides either default.
+    const explicit = process.env.RATE_LIMIT_FAIL_MODE;
+    this.failMode =
+      explicit === 'closed' ? 'closed'
+      : explicit === 'open' ? 'open'
+      : process.env.NODE_ENV === 'production' ? 'closed'
+      : 'open';
   }
 
   /** True while the shared store is failing (health-check / metrics hook). */

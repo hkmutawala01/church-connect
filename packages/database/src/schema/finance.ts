@@ -143,6 +143,14 @@ export const paymentReversals = pgTable(
     amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
     /** M-Pesa receipt number of the ORIGINAL payment (TransactionID for reversal). */
     providerTxnId: text('provider_txn_id'),
+    /**
+     * Provider-bound result verification (audit round 2, H3): the
+     * OriginatorConversationID Safaricom generated when WE requested the
+     * reversal, echoed back in the RESULT callback. A forged result cannot
+     * know it, so results without the binding cannot move the ledger.
+     */
+    originatorConversationId: text('originator_conversation_id'),
+    conversationId: text('conversation_id'),
     requestRef: text('request_ref'),
     reason: text('reason').notNull(),
     /** requested | completed | failed */

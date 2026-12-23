@@ -61,21 +61,33 @@ How the platform protects church, member and financial data.
   the browser or the app; callbacks are NOTIFICATIONS, not proof — in live
   mode every success claim is re-verified against the provider's own
   transaction-status query before a receipt or ledger entry exists,
-  required confirmation fields are enforced, callbacks are idempotent and
-  (optionally) source-IP-restricted to Safaricom's ranges.
+  required confirmation fields are enforced, receipts record their
+  provenance (provider-confirmed vs callback-supplied), callbacks are
+  idempotent, and source-IP restriction to Safaricom's ranges
+  (`MPESA_CALLBACK_ALLOWED_IPS`) is REQUIRED at boot when live credentials
+  are present in production.
+- M-Pesa reversals: full-amount only, one active reversal per payment
+  (409 on duplicates); the ledger only moves when Safaricom's RESULT
+  callback echoes the provider-generated OriginatorConversationID stored
+  at request time — a forged result cannot post the mirror entry.
 - Children's check-out: the guardian's one-time pickup code (hashed,
   expiring, single-use, lockout after 5 wrong attempts) is the only
-  authorization — knowing a name or phone number is never enough.
-- Rate limiting: shared PostgreSQL counters across replicas; documented
-  fail-open/fail-closed degradation policy (`RATE_LIMIT_FAIL_MODE`).
+  authorization — knowing a name or phone number is never enough. The
+  release is an atomic conditional UPDATE, so two simultaneous checkouts
+  with the same valid code release exactly once (regression-tested).
+- Rate limiting: shared PostgreSQL counters across replicas; production
+  defaults to fail-CLOSED during a store outage (`RATE_LIMIT_FAIL_MODE`
+  overrides).
 - MFA (TOTP with backup codes and lockout) and Expo push relay implemented
   with integration coverage.
 - Secrets: no secrets in code; production fails to boot with development
-  defaults (`loadAppConfig` enforces this).
+  defaults or a live-payment configuration missing the required Safaricom
+  callback restrictions (`loadAppConfig` enforces this).
 
 ## Known gaps (tracked in the register)
 
 - Independent penetration test: release gate, not yet performed.
 - Live Safaricom reversal + result-callback exercised only against a
   stubbed provider (operator sandbox test before go-live).
-- Physical-device (Android/iOS) builds and mobile CI outstanding.
+- Physical-device (Android/iOS) builds outstanding; mobile source
+  integrity (typecheck + expo-doctor) runs in dedicated CI.

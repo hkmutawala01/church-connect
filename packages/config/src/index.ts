@@ -35,6 +35,17 @@ export interface AppConfig extends z.infer<typeof envSchema> {
   isDevelopment: boolean;
 }
 
+/** True when live Safaricom Daraja credentials are present (live giving). */
+export function isLiveMpesaConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(
+    env.MPESA_CONSUMER_KEY &&
+    env.MPESA_CONSUMER_SECRET &&
+    env.MPESA_SHORTCODE &&
+    env.MPESA_PASSKEY &&
+    env.MPESA_CALLBACK_BASE_URL,
+  );
+}
+
 export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const parsed = envSchema.safeParse(env);
   if (!parsed.success) {
@@ -59,6 +70,16 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     }
     if (!cfg.ENCRYPTION_KEY) {
       throw new Error('ENCRYPTION_KEY must be set in production (32-byte hex).');
+    }
+    // Audit round 2, H4: the runbook REQUIRES Safaricom callback source
+    // restrictions — so the application must refuse to boot into a live
+    // payment configuration without them. The IP allowlist is the in-app
+    // enforcement layer (the ingress restriction is the outer layer).
+    if (isLiveMpesaConfigured(env) && !env.MPESA_CALLBACK_ALLOWED_IPS?.trim()) {
+      throw new Error(
+        'MPESA_CALLBACK_ALLOWED_IPS must be configured when live M-Pesa credentials are enabled in production. ' +
+          'List Safaricom\'s callback IP ranges (see OPERATIONS.md — Safaricom callback hardening); the API will not start without them.',
+      );
     }
   }
   return config;

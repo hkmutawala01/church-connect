@@ -1,5 +1,5 @@
 import { ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 import {
   type Db,
@@ -217,33 +217,16 @@ export class ChildrenService {
     input: { pickupCode: string; collectedByName?: string },
   ) {
     const releasedTo = input.collectedByName?.trim() || 'Code-verified collector';
-    // The transaction RETURNS a decision instead of throwing inside itself:
-    // side effects that must persist (the attempt counter) need their own
-    // committed transaction — a throw inside runAsTenant rolls everything back.
-    const decision = await runAsTenant(this.db, tenantId, async (tx) => {
-      const [checkin] = await tx
-        .select({
-          id: childCheckins.id,
-          childId: childCheckins.childId,
-          checkedOutAt: childCheckins.checkedOutAt,
-          pickupCodeHash: childCheckins.pickupCodeHash,
-          pickupCodeExpiresAt: childCheckins.pickupCodeExpiresAt,
-          pickupCodeAttempts: childCheckins.pickupCodeAttempts,
-        })
-        .from(childCheckins)
-        .where(and(eq(childCheckins.id, checkinId), eq(childCheckins.tenantId, tenantId)))
-        .limit(1);
-      if (!checkin) return { kind: 'not_found' as const };
-      if (checkin.checkedOutAt) return { kind: 'already_released' as const };
-      if (!checkin.pickupCodeHash) return { kind: 'no_code' as const };
-      if (checkin.pickupCodeAttempts >= PICKUP_CODE_MAX_ATTEMPTS) return { kind: 'locked' as const };
-      if (checkin.pickupCodeExpiresAt && checkin.pickupCodeExpiresAt.getTime() < Date.now()) {
-        return { kind: 'expired' as const };
-      }
-      if (hashPickupCode(checkin.id, input.pickupCode) !== checkin.pickupCodeHash) {
-        return { kind: 'wrong_code' as const };
-      }
+    const candidateHash = hashPickupCode(checkinId, input.pickupCode);
 
+    // ── ATOMIC RELEASE ─────────────────────────────────────────────────────
+    // The release itself is ONE conditional UPDATE: it only matches while the
+    // check-in is unreleased, the code hash is EXACTLY the presented code's
+    // hash, the code is unexpired and not locked. The first request that
+    // commits CLEARS the hash, so a concurrent duplicate — even with the
+    // same valid code — matches zero rows. Exactly one release wins; there
+    // is no read-validate-write window to race through.
+    const release = await runAsTenant(this.db, tenantId, async (tx) => {
       const [updated] = await tx
         .update(childCheckins)
         .set({
@@ -254,51 +237,80 @@ export class ChildrenService {
           pickupCodeHash: null, // single use — the code dies with this release
           pickupCodeExpiresAt: null,
         })
-        .where(and(eq(childCheckins.id, checkinId), eq(childCheckins.tenantId, tenantId)))
+        .where(
+          and(
+            eq(childCheckins.id, checkinId),
+            eq(childCheckins.tenantId, tenantId),
+            isNull(childCheckins.checkedOutAt),
+            eq(childCheckins.pickupCodeHash, candidateHash),
+            sql`${childCheckins.pickupCodeAttempts} < ${PICKUP_CODE_MAX_ATTEMPTS}`,
+            sql`(${childCheckins.pickupCodeExpiresAt} IS NULL OR ${childCheckins.pickupCodeExpiresAt} > now())`,
+          ),
+        )
         .returning();
-      return { kind: 'released' as const, updated, childId: checkin.childId };
+      return updated ?? null;
+    }, userId);
+
+    if (release) {
+      await this.audit.record({
+        action: 'children.checkout',
+        tenantId,
+        actorId: userId,
+        resourceType: 'child_checkin',
+        resourceId: checkinId,
+        metadata: {
+          childId: release.childId,
+          releasedTo,
+          verification: 'pickup_code',
+        },
+      });
+      return release;
+    }
+
+    // The conditional update matched nothing — classify WHY (separate read)
+    // and apply the side effects that must persist (attempt counting).
+    const state = await runAsTenant(this.db, tenantId, async (tx) => {
+      const [row] = await tx
+        .select({
+          id: childCheckins.id,
+          checkedOutAt: childCheckins.checkedOutAt,
+          pickupCodeHash: childCheckins.pickupCodeHash,
+          pickupCodeExpiresAt: childCheckins.pickupCodeExpiresAt,
+          pickupCodeAttempts: childCheckins.pickupCodeAttempts,
+        })
+        .from(childCheckins)
+        .where(and(eq(childCheckins.id, checkinId), eq(childCheckins.tenantId, tenantId)))
+        .limit(1);
+      return row ?? null;
     });
 
-    if (decision.kind === 'wrong_code') {
-      // Count the failed attempt in its OWN committed transaction, using a
-      // SQL increment so concurrent attempts can never lose a count.
-      await runAsTenant(this.db, tenantId, async (tx) => {
-        await tx
-          .update(childCheckins)
-          .set({ pickupCodeAttempts: sql`${childCheckins.pickupCodeAttempts} + 1` })
-          .where(eq(childCheckins.id, checkinId));
-      });
-      throw new ForbiddenException('Wrong pickup code.');
+    if (!state) throw new NotFoundException('Check-in not found.');
+    if (state.checkedOutAt) {
+      // A concurrent request released this child first — its code is dead.
+      throw new ConflictException('This check-in has already been released.');
     }
-    if (decision.kind === 'not_found') throw new NotFoundException('Check-in not found.');
-    if (decision.kind === 'already_released') throw new ConflictException('This check-in has already been released.');
-    if (decision.kind === 'no_code') {
+    if (!state.pickupCodeHash) {
       throw new ForbiddenException(
         'No pickup code is active for this check-in (never issued, already used, or legacy row). ' +
           "Release requires the guardian's code, or the children:override emergency flow.",
       );
     }
-    if (decision.kind === 'locked') {
+    if (state.pickupCodeAttempts >= PICKUP_CODE_MAX_ATTEMPTS) {
       throw new ForbiddenException('Too many wrong pickup codes — this check-in is locked. Use the children:override emergency flow.');
     }
-    if (decision.kind === 'expired') {
+    if (state.pickupCodeExpiresAt && state.pickupCodeExpiresAt.getTime() < Date.now()) {
       throw new ForbiddenException('The pickup code has expired. Use the children:override emergency flow.');
     }
 
-    await this.audit.record({
-      action: 'children.checkout',
-      tenantId,
-      actorId: userId,
-      resourceType: 'child_checkin',
-      resourceId: checkinId,
-      metadata: {
-        childId: decision.childId,
-        releasedTo,
-        verification: 'pickup_code',
-      },
+    // Wrong code: count the attempt in its OWN committed transaction, with a
+    // SQL increment so concurrent wrong attempts can never lose a count.
+    await runAsTenant(this.db, tenantId, async (tx) => {
+      await tx
+        .update(childCheckins)
+        .set({ pickupCodeAttempts: sql`${childCheckins.pickupCodeAttempts} + 1` })
+        .where(eq(childCheckins.id, checkinId));
     });
-
-    return decision.updated;
+    throw new ForbiddenException('Wrong pickup code.');
   }
 
   /**
