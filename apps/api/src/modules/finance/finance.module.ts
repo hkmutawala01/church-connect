@@ -7,5 +7,6 @@ import { AccountingService } from './accounting.service';
 @Module({
   controllers: [GivingController, AccountingController],
   providers: [GivingService, AccountingService],
+  exports: [GivingService],
 })
 export class FinanceModule {}

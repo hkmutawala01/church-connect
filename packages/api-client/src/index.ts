@@ -840,6 +840,88 @@ export function createApiClient(options: ApiClientOptions) {
         }),
     },
 
+    me: {
+      profile: () =>
+        request<{
+          id: string;
+          membershipNumber: string;
+          firstName: string;
+          lastName: string;
+          phone: string | null;
+          email: string | null;
+          status: string;
+          joinedAt: string | null;
+        }>('/me'),
+      summary: () =>
+        request<{
+          announcements: { id: string; title: string; body: string; publishedAt: string | null }[];
+          events: { id: string; title: string; startsAt: string; location: string | null; category: string }[];
+          unreadNotifications: number;
+        }>('/me/summary'),
+      notifications: () =>
+        request<{
+          items: { id: string; type: string; title: string; body: string | null; readAt: string | null; createdAt: string }[];
+        }>('/me/notifications'),
+      markNotificationRead: (id: string) =>
+        request<{ id: string; readAt: string }>(`/me/notifications/${id}/read`, { method: 'PATCH' }),
+      myPrayer: () =>
+        request<{
+          items: {
+            id: string;
+            title: string;
+            content: string;
+            status: string;
+            prayedForCount: number;
+            createdAt: string;
+          }[];
+        }>('/me/prayer'),
+      createPrayer: (body: { title?: string; content: string; isAnonymous?: boolean }) =>
+        request<{ id: string }>('/me/prayer', { method: 'POST', body }),
+      myGiving: () =>
+        request<{
+          funds: { id: string; name: string; description: string | null }[];
+          donations: {
+            id: string;
+            amount: string;
+            currency: string;
+            channel: string;
+            donationDate: string;
+            status: string;
+            fundName: string | null;
+            receiptNumber: string | null;
+          }[];
+          yearTotal: string;
+        }>('/me/giving'),
+      give: (body: { fundId: string; amount: string; channel?: string; notes?: string }) =>
+        request<{ donation: { id: string }; receipt: { receiptNumber: string }; journalEntryId: string }>('/me/giving', {
+          method: 'POST',
+          body,
+        }),
+      community: () =>
+        request<{
+          groups: { id: string; name: string; meetingDay: number | null; meetingTime: string | null; location: string | null }[];
+          ministries: { id: string; name: string; role: string; status: string }[];
+        }>('/me/community'),
+      readingPlans: () =>
+        request<{
+          items: { id: string; title: string; description: string | null; durationDays: number; completedDays: number }[];
+        }>('/me/reading-plans'),
+      completeReadingDay: (planId: string, dayNumber: number) =>
+        request<{ id?: string; ok?: boolean }>(`/me/reading-plans/${planId}/complete-day`, {
+          method: 'POST',
+          body: { dayNumber },
+        }),
+      createDataRequest: (body: { requestType: 'account_deletion' | 'data_export' | 'data_correction'; note?: string }) =>
+        request<{ id: string; requestType: string; status: string; createdAt: string }>('/me/data-requests', {
+          method: 'POST',
+          body,
+        }),
+      myDataRequests: () =>
+        request<{
+          items: { id: string; requestType: string; status: string; note: string | null; createdAt: string; resolvedAt: string | null }[];
+        }>('/me/data-requests'),
+    },
+
     dashboard: {
       summary: () =>
         request<{

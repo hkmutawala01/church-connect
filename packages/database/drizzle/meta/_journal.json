@@ -15,6 +15,13 @@
       "when": 1798012839846,
       "tag": "0001_graceful_ink",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798014370317,
+      "tag": "0002_green_mandarin",
+      "breakpoints": true
     }
   ]
 }

@@ -13,6 +13,7 @@ import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { OperationsModule } from './modules/operations/operations.module';
 import { FinanceModule } from './modules/finance/finance.module';
 import { CareModule } from './modules/care/care.module';
+import { MeModule } from './modules/me/me.module';
 import { DigitalModule } from './modules/digital/digital.module';
 
 @Module({
@@ -27,6 +28,7 @@ import { DigitalModule } from './modules/digital/digital.module';
     OperationsModule,
     FinanceModule,
     CareModule,
+    MeModule,
     DigitalModule,
   ],
   providers: [

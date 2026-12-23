@@ -7,12 +7,14 @@
  */
 import {
   boolean,
+  index,
   integer,
   jsonb,
   numeric,
   pgTable,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
@@ -132,5 +134,32 @@ export const auditLogs = pgTable(
   },
   (t) => [
     uniqueIndex('audit_logs_tenant_created_idx').on(t.tenantId, t.createdAt),
+  ],
+);
+
+/**
+ * Data-subject requests (access, export, correction, deletion) — the
+ * member-facing privacy workflow. Requests are queued for the church/privacy
+ * officer; members can track their status from the app.
+ */
+export const dataSubjectRequests = pgTable(
+  'data_subject_requests',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    /** account_deletion | data_export | data_correction */
+    requestType: text('request_type').notNull(),
+    /** pending | in_progress | completed | rejected */
+    status: text('status').notNull().default('pending'),
+    note: text('note'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+  },
+  (t) => [
+    unique('data_subject_requests_id_tenant_uq').on(t.id, t.tenantId),
+    index('data_subject_requests_tenant_idx').on(t.tenantId, t.status),
   ],
 );

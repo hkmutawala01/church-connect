@@ -89,14 +89,28 @@ Legend: **Implemented** (works end-to-end) · **Partial** (core path works, gaps
 | Public visitor registration & prayer intake (rate limited) | Implemented | Per-IP sliding window; anonymous-safe |
 | Email / SMS / push channels | Planned | Channel adapter interface exists; SMTP/SMS adapters pending |
 
+### Phase 7 (commit "Phase 7") — member mobile app & self-service
+
+| Item | Status | Notes |
+| --- | --- | --- |
+| Expo app (React Native, Expo Router, five-tab navigation) | Implemented | `apps/mobile` — own install graph, shared api-client via file: link |
+| Auth on mobile (bearer tokens, SecureStore, refresh rotation, church selection with tenant branding) | Implemented | Verified end-to-end (32-check API flow test) |
+| Member self-service API (`/v1/me`): profile, summary, notifications, prayer, giving, community, reading plans | Implemented | Tenant scope re-verifies membership; own-rows-only queries |
+| Mobile giving (funds, mobile money, receipts, history) | Implemented | Reuses the finance engine — donation + receipt + ledger atomically |
+| Offline cache (SQLite, public content only) | Implemented | Announcements/events/sermons; never personal data |
+| Data-subject requests (account deletion / export / correction) | Implemented | `data_subject_requests` table + RLS 0008 + `/me/data-requests` |
+| Sermon streaming in-app (expo-av) | Implemented | Only published sermons publicly streamable |
+| Push notifications | Planned | Device-token schema ready; push relay pending (release phase) |
+| Offline attendance capture | Planned | Requires authorized-team flow |
+
 ## Remaining roadmap
 
 | Item | Status |
 | --- | --- |
 | Platform console: subscription management, entitlements, usage, suspend/reactivate, offboarding | Planned (overview + tenant registry exist) |
-| Member mobile app (Expo) | Not started |
 | Analytics & reporting module | Planned |
 | Automation rules engine | Planned |
+| Push notification relay | Planned (device-token schema ready) |
 | MFA (TOTP) | Planned |
 | Phone-number login | Planned |
 
