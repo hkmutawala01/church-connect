@@ -7,3 +7,6 @@ packages:
   # to avoid native-module hoisting issues; it still shares source-level
   # packages (api-client, validation, types) from the repository.
   - "!apps/mobile"
+  # The self-contained demo deployment also keeps its own npm install graph
+  # (Next.js + embedded SQLite, single port). See apps/demo/README.md.
+  - "!apps/demo"

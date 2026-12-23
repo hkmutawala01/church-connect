@@ -14,6 +14,11 @@ The platform ships five connected experiences on one shared backend:
 | Platform owner console | `/platform` | The SaaS operator (multi-church) |
 | Member mobile app | `apps/mobile` (Expo) | Members on Android & iOS |
 
+
+> **Quick demo:** run the whole product (public site + all three portals + login,
+> with two seeded church workspaces) as a single process with no external
+> services — see [`apps/demo`](apps/demo/README.md).
+
 > A platform administrator does **not** automatically gain access to church-confidential records (giving histories, pastoral cases, children's data). Those live in separate access domains with explicit permissions.
 
 ## Guiding constraints
@@ -56,6 +61,7 @@ church-connect/
 ├── apps/
 │   ├── web/                 # Next.js: public site + admin + pastor + platform portals
 │   ├── api/                 # NestJS backend (REST, /v1, OpenAPI at /docs)
+│   ├── demo/                # Self-contained single-port demo deployment (own npm graph)
 │   └── mobile/              # Expo member app (own install graph)
 ├── packages/
 │   ├── database/            # Drizzle schema, migrations, RLS policies, seeds
