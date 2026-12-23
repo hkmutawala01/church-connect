@@ -1,0 +1,9 @@
+packages:
+  # Web applications and shared backend
+  - "apps/*"
+  - "packages/*"
+  # The Expo mobile app is intentionally NOT part of this install graph.
+  # It keeps its own lockfile and install step (see apps/mobile/README.md)
+  # to avoid native-module hoisting issues; it still shares source-level
+  # packages (api-client, validation, types) from the repository.
+  - "!apps/mobile"

@@ -1,0 +1,52 @@
+# Local development stack — real PostgreSQL 17 + API + Web.
+# Any OCI-compatible runtime works (the images are plain open-source builds).
+#
+#   docker compose -f infrastructure/compose.yaml up --build
+#
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: church_connect
+    ports:
+      - "5160:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d church_connect"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build:
+      context: ..
+      dockerfile: apps/api/api.Dockerfile
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@db:5432/church_connect
+      DATABASE_OWNER_URL: postgres://postgres:postgres@db:5432/church_connect
+      API_PORT: "4000"
+      JWT_SECRET: change-me-in-production
+      DEMO_MODE: "false"
+    ports:
+      - "4000:4000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ..
+      dockerfile: apps/web/web.Dockerfile
+    environment:
+      API_INTERNAL_URL: http://api:4000/v1
+      NEXT_PUBLIC_API_BASE: /api/v1
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+
+volumes:
+  db-data:

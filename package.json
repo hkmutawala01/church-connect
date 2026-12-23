@@ -1,0 +1,29 @@
+{
+  "name": "church-connect",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Open-source, multi-tenant church management and digital ministry platform.",
+  "license": "MIT",
+  "packageManager": "pnpm@10.14.0",
+  "engines": {
+    "node": ">=20.9.0"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "dev": "turbo run dev",
+    "dev:api": "pnpm --filter @church-connect/api dev",
+    "dev:web": "pnpm --filter @church-connect/web dev",
+    "dev:packages": "pnpm -r --parallel --filter './packages/*' run watch",
+    "db:up": "pnpm --filter @church-connect/database db:up",
+    "db:down": "pnpm --filter @church-connect/database db:down",
+    "db:migrate": "pnpm --filter @church-connect/database migrate",
+    "db:seed": "pnpm --filter @church-connect/database seed",
+    "db:reset": "pnpm --filter @church-connect/database reset"
+  },
+  "devDependencies": {
+    "turbo": "^2.3.3",
+    "typescript": "^5.7.2"
+  }
+}
