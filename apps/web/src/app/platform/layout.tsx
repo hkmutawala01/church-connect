@@ -8,6 +8,7 @@ const NAV: PortalNavItem[] = [
   { href: '/platform', label: 'Overview', icon: 'dashboard' },
   { href: '/platform/tenants', label: 'Churches', icon: 'tenants' },
   { href: '/platform/plans', label: 'Plans', icon: 'reports' },
+  { href: '/platform/billing', label: 'Billing', icon: 'giving' },
   { href: '/platform/audit', label: 'Audit log', icon: 'prayer' },
 ];
 

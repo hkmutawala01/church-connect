@@ -52,7 +52,7 @@ Legend: **Implemented** (works end-to-end) · **Partial** (core path works, gaps
 | Ministries & membership | Implemented | `/v1/ministries` |
 | Small groups | Implemented | `/v1/groups` |
 | Events & registration | Implemented | `/v1/events` |
-| Volunteers | Implemented | `/v1/volunteers` (directory + skills) |
+| Volunteers | Implemented | `/v1/volunteers` (directory + skills) + shift scheduling (`/v1/volunteers/shifts`, capacity-limited idempotent assignments, confirm/decline) + upcoming-shifts view on the admin Volunteers page |
 
 ### Phase 4 (commit "Phase 4") — financial engine
 
@@ -115,9 +115,9 @@ Legend: **Implemented** (works end-to-end) · **Partial** (core path works, gaps
 | Platform audit feed | Implemented | `/platform/audit` |
 | Console pages: tenant detail, plans, audit | Implemented | `apps/web/src/app/platform/*` |
 | Church analytics (member growth, giving, attendance, engagement) | Implemented | `/analytics/overview` + admin Analytics page; permission-gated |
+| Subscription invoices / billing records | Implemented | `subscription_invoices` (migration 0010, RLS) + `/platform/invoices` + Billing console page; issuing is idempotent per subscription+period; 7-test billing/shifts suite |
 | Automation engine (daily rules via job worker) | Implemented | Rule 1: overdue visitor follow-up reminders (idempotent per member/day) |
 | Public tenant self-registration (new church signup) | Planned | Requires public onboarding flow + verification workflow |
-| Invoices / billing for subscriptions | Planned | Plan changes recorded; invoice generation pending |
 
 ### Phase 9 (commit "Phase 9") — release hardening & production readiness
 

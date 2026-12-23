@@ -404,6 +404,27 @@ export function createApiClient(options: ApiClientOptions) {
         }>('/volunteers'),
       create: (body: { memberId: string; ministryId?: string; skills?: string[] }) =>
         request<{ id?: string }>('/volunteers', { method: 'POST', body }),
+      shifts: (scope?: 'upcoming' | 'past') =>
+        request<{
+          items: {
+            id: string;
+            eventId: string;
+            eventTitle: string | null;
+            name: string;
+            startsAt: string;
+            endsAt: string | null;
+            capacity: number | null;
+            assigned: number;
+            assignedVolunteers: string | null;
+          }[];
+        }>('/volunteers/shifts', { query: { scope } }),
+      createShift: (body: { eventId: string; name: string; startsAt: string; endsAt?: string; capacity?: number }) =>
+        request<{ id: string }>('/volunteers/shifts', { method: 'POST', body }),
+      assignShift: (shiftId: string, volunteerId: string) =>
+        request<{ id?: string; ok?: boolean }>(`/volunteers/shifts/${shiftId}/assign`, {
+          method: 'POST',
+          body: { volunteerId },
+        }),
     },
 
     giving: {
@@ -1034,6 +1055,36 @@ export function createApiClient(options: ApiClientOptions) {
         request<{ id: string; name: string; slug: string; status: string }>(`/platform/tenants/${id}/status`, {
           method: 'POST',
           body: { status },
+        }),
+      invoices: (query?: { status?: string; page?: number; pageSize?: number }) =>
+        request<{
+          items: {
+            id: string;
+            invoiceNumber: string;
+            tenantName: string;
+            planName: string;
+            periodStart: string;
+            periodEnd: string;
+            amount: string;
+            currency: string;
+            status: string;
+            issuedAt: string;
+            paidAt: string | null;
+          }[];
+          total: number;
+          page: number;
+          pageSize: number;
+          outstanding: string;
+          collected: string;
+        }>('/platform/invoices', { query }),
+      issueInvoices: () =>
+        request<{ created: number; skipped: number; periodStart: string; periodEnd: string }>(
+          '/platform/invoices/issue',
+          { method: 'POST' },
+        ),
+      markInvoicePaid: (id: string) =>
+        request<{ id: string; status: string; paidAt: string }>(`/platform/invoices/${id}/paid`, {
+          method: 'POST',
         }),
       changePlan: (id: string, planCode: string) =>
         request<{ plan: string; planCode: string; status: string }>(`/platform/tenants/${id}/subscription`, {

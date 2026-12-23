@@ -13,7 +13,7 @@
  * HKM Ministries is configured ONLY through this tenant data — nothing about
  * any church is hardcoded in application code.
  */
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import type { Db } from '../src/client';
 import {
   attendanceHeadcounts,
@@ -261,6 +261,55 @@ export async function runSeed(db: Db): Promise<SeedResult> {
       currentPeriodStart: new Date('2026-12-01'), currentPeriodEnd: new Date('2027-01-01'),
     },
   ]);
+
+  // ── 3b. Billing history: paid invoices for HKM's last 6 months + the
+  // current month (issued) so the platform billing console has real records.
+  const { subscriptionInvoices, tenantSubscriptions: tsTable } = await import('../src/schema');
+  const [hkmSubscription] = await db
+    .select({ id: tsTable.id })
+    .from(tsTable)
+    .where(eq(tsTable.tenantId, hkm.id))
+    .limit(1);
+  const [lwcSubscription] = await db
+    .select({ id: tsTable.id })
+    .from(tsTable)
+    .where(eq(tsTable.tenantId, lwc.id))
+    .limit(1);
+  const monthKey = (d: Date) => `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+  const monthEnd = (d: Date) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).toISOString().slice(0, 10);
+  const invoiceValues: (typeof subscriptionInvoices.$inferInsert)[] = [];
+  let invoiceSeq = 0;
+  for (let back = 6; back >= 0; back -= 1) {
+    const when = new Date();
+    when.setUTCMonth(when.getUTCMonth() - back);
+    const periodStart = `${monthKey(when)}-01`;
+    invoiceSeq += 1;
+    invoiceValues.push({
+      tenantId: hkm.id,
+      subscriptionId: hkmSubscription.id,
+      invoiceNumber: `INV-${monthKey(when)}-${String(invoiceSeq).padStart(4, '0')}`,
+      periodStart,
+      periodEnd: monthEnd(when),
+      amount: '5000.00',
+      currency: 'KES',
+      status: back === 0 ? 'issued' : 'paid',
+      issuedAt: new Date(`${periodStart}T08:00:00Z`),
+      paidAt: back === 0 ? null : new Date(`${periodStart}T10:30:00Z`),
+    });
+  }
+  if (lwcSubscription) {
+    invoiceValues.push({
+      tenantId: lwc.id,
+      subscriptionId: lwcSubscription.id,
+      invoiceNumber: `INV-${monthKey(new Date())}-${String(invoiceSeq + 1).padStart(4, '0')}`,
+      periodStart: `${monthKey(new Date())}-01`,
+      periodEnd: monthEnd(new Date()),
+      amount: '2500.00',
+      currency: 'KES',
+      status: 'issued',
+    });
+  }
+  await db.insert(subscriptionInvoices).values(invoiceValues);
 
   // ── 4. Roles (platform + per-tenant copies of the templates) ────────────
   const roleRows = await db

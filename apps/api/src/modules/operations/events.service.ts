@@ -1,4 +1,4 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, asc, count, eq, gte, sql } from 'drizzle-orm';
 import {
   type Db,
@@ -7,6 +7,8 @@ import {
   members,
   runAsTenant,
   volunteers,
+  volunteerShifts,
+  volunteerAssignments,
 } from '@church-connect/database';
 import { DB } from '../../common/tokens';
 import { pageBounds } from '@church-connect/validation';
@@ -176,6 +178,121 @@ export class EventsService {
         .onConflictDoNothing()
         .returning();
       return created ?? { ok: true, note: 'already a volunteer' };
+    }, userId);
+  }
+
+  // ── Volunteer shift scheduling ─────────────────────────────────────────
+
+  /** Upcoming (or recent) shifts with event title and assigned volunteers. */
+  async listShifts(tenantId: string, userId: string, scope: 'upcoming' | 'past' = 'upcoming') {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const rows = await tx
+        .select({
+          id: volunteerShifts.id,
+          eventId: volunteerShifts.eventId,
+          eventTitle: events.title,
+          name: volunteerShifts.name,
+          startsAt: volunteerShifts.startsAt,
+          endsAt: volunteerShifts.endsAt,
+          capacity: volunteerShifts.capacity,
+          assigned: sql<number>`(SELECT count(*)::int FROM volunteer_assignments va WHERE va.shift_id = volunteer_shifts.id AND va.status <> 'declined')`,
+          assignedVolunteers: sql<string | null>`(
+            SELECT string_agg(m.first_name || ' ' || m.last_name, ', ')
+              FROM volunteer_assignments va
+              JOIN volunteers v ON v.id = va.volunteer_id
+              JOIN members m ON m.id = v.member_id
+             WHERE va.shift_id = volunteer_shifts.id AND va.status <> 'declined'
+          )`,
+        })
+        .from(volunteerShifts)
+        .leftJoin(events, eq(events.id, volunteerShifts.eventId))
+        .where(
+          scope === 'past'
+            ? and(eq(volunteerShifts.tenantId, tenantId), sql`${volunteerShifts.startsAt} < now()`)
+            : and(eq(volunteerShifts.tenantId, tenantId), gte(volunteerShifts.startsAt, new Date())),
+        )
+        .orderBy(scope === 'past' ? sql`${volunteerShifts.startsAt} DESC` : sql`${volunteerShifts.startsAt} ASC`)
+        .limit(50);
+      return { items: rows };
+    }, userId);
+  }
+
+  /** Schedule a shift slot for an event. */
+  async createShift(
+    tenantId: string,
+    userId: string,
+    input: { eventId: string; name: string; startsAt: string; endsAt?: string; capacity?: number },
+  ) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [event] = await tx
+        .select({ id: events.id })
+        .from(events)
+        .where(and(eq(events.id, input.eventId), eq(events.tenantId, tenantId)))
+        .limit(1);
+      if (!event) throw new NotFoundException('Event not found.');
+
+      const [created] = await tx
+        .insert(volunteerShifts)
+        .values({
+          tenantId,
+          eventId: input.eventId,
+          name: input.name,
+          startsAt: new Date(input.startsAt),
+          endsAt: input.endsAt ? new Date(input.endsAt) : null,
+          capacity: input.capacity ?? null,
+        })
+        .returning();
+      return created;
+    }, userId);
+  }
+
+  /** Assign a volunteer to a shift (idempotent per shift+volunteer). */
+  async assignShift(tenantId: string, userId: string, shiftId: string, volunteerId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [shift] = await tx
+        .select({ id: volunteerShifts.id, capacity: volunteerShifts.capacity })
+        .from(volunteerShifts)
+        .where(and(eq(volunteerShifts.id, shiftId), eq(volunteerShifts.tenantId, tenantId)))
+        .limit(1);
+      if (!shift) throw new NotFoundException('Shift not found.');
+
+      // Idempotent no-op first: re-assigning the same volunteer is fine even
+      // when the shift is otherwise full.
+      const [existing] = await tx
+        .select({ id: volunteerAssignments.id })
+        .from(volunteerAssignments)
+        .where(and(eq(volunteerAssignments.shiftId, shiftId), eq(volunteerAssignments.volunteerId, volunteerId)))
+        .limit(1);
+      if (existing) return { ok: true, note: 'already assigned' };
+
+      if (shift.capacity != null) {
+        const [{ taken }] = await tx
+          .select({ taken: sql<number>`count(*)::int` })
+          .from(volunteerAssignments)
+          .where(and(eq(volunteerAssignments.shiftId, shiftId), sql`${volunteerAssignments.status} <> 'declined'`));
+        if (taken >= shift.capacity) {
+          throw new ConflictException('This shift is already full.');
+        }
+      }
+
+      const [created] = await tx
+        .insert(volunteerAssignments)
+        .values({ tenantId, shiftId, volunteerId, status: 'assigned' })
+        .returning();
+      return created;
+    }, userId);
+  }
+
+  /** Volunteer confirms / declines their assignment. */
+  async respondToAssignment(tenantId: string, userId: string, assignmentId: string, status: 'confirmed' | 'declined') {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [updated] = await tx
+        .update(volunteerAssignments)
+        .set({ status })
+        .where(and(eq(volunteerAssignments.id, assignmentId), eq(volunteerAssignments.tenantId, tenantId)))
+        .returning();
+      if (!updated) throw new NotFoundException('Assignment not found.');
+      return updated;
     }, userId);
   }
 }

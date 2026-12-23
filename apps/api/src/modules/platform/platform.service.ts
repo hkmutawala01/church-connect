@@ -10,6 +10,7 @@ import {
   runAsPlatform,
   runAsTenant,
   services,
+  subscriptionInvoices,
   subscriptionPlans,
   tenantBranding,
   tenantDomains,
@@ -197,6 +198,134 @@ export class PlatformService {
         pageSize,
       };
     });
+  }
+
+  // ── Billing: subscription invoices ──────────────────────────────────────
+
+  /**
+   * Invoice register (newest first) with tenant + plan context. Optionally
+   * filtered by status.
+   */
+  async listInvoices(query: { status?: string; page?: number; pageSize?: number }) {
+    const page = query.page ?? 1;
+    const pageSize = Math.min(query.pageSize ?? 25, 100);
+    const offset = (page - 1) * pageSize;
+    return runAsPlatform(this.db, async (tx) => {
+      const rows = await tx
+        .select({
+          id: subscriptionInvoices.id,
+          invoiceNumber: subscriptionInvoices.invoiceNumber,
+          tenantName: tenants.name,
+          planName: subscriptionPlans.name,
+          periodStart: subscriptionInvoices.periodStart,
+          periodEnd: subscriptionInvoices.periodEnd,
+          amount: subscriptionInvoices.amount,
+          currency: subscriptionInvoices.currency,
+          status: subscriptionInvoices.status,
+          issuedAt: subscriptionInvoices.issuedAt,
+          paidAt: subscriptionInvoices.paidAt,
+        })
+        .from(subscriptionInvoices)
+        .innerJoin(tenants, eq(tenants.id, subscriptionInvoices.tenantId))
+        .innerJoin(tenantSubscriptions, eq(tenantSubscriptions.id, subscriptionInvoices.subscriptionId))
+        .innerJoin(subscriptionPlans, eq(subscriptionPlans.id, tenantSubscriptions.planId))
+        .where(query.status ? eq(subscriptionInvoices.status, query.status) : undefined)
+        .orderBy(desc(subscriptionInvoices.periodStart), desc(subscriptionInvoices.issuedAt))
+        .limit(pageSize)
+        .offset(offset);
+
+      const [totals] = await tx
+        .select({
+          count: sql<number>`count(*)::int`,
+          issuedTotal: sql<string>`coalesce(sum(case when status = 'issued' then amount else 0 end), 0)::text`,
+          paidTotal: sql<string>`coalesce(sum(case when status = 'paid' then amount else 0 end), 0)::text`,
+        })
+        .from(subscriptionInvoices);
+
+      return { items: rows, total: totals?.count ?? 0, page, pageSize, outstanding: totals?.issuedTotal ?? '0', collected: totals?.paidTotal ?? '0' };
+    });
+  }
+
+  /**
+   * Issue invoices for the CURRENT calendar month for every live (non-
+   * cancelled) subscription. Idempotent: a subscription already invoiced for
+   * this period is skipped (unique index on subscription+period_start).
+   * Returns how many invoices were created vs skipped.
+   */
+  async issueInvoices(actorId: string, actorEmail: string) {
+    const result = await runAsPlatform(this.db, async (tx) => {
+      const subs = await tx
+        .select({
+          subscriptionId: tenantSubscriptions.id,
+          tenantId: tenantSubscriptions.tenantId,
+          status: tenantSubscriptions.status,
+          price: subscriptionPlans.monthlyPrice,
+          currency: subscriptionPlans.currency,
+        })
+        .from(tenantSubscriptions)
+        .innerJoin(subscriptionPlans, eq(subscriptionPlans.id, tenantSubscriptions.planId))
+        .where(sql`${tenantSubscriptions.status} <> 'cancelled'`);
+
+      const now = new Date();
+      const periodStart = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-01`;
+      const periodEndDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0));
+      const periodEnd = periodEndDate.toISOString().slice(0, 10);
+
+      let created = 0;
+      let skipped = 0;
+      let index = 0;
+      for (const sub of subs) {
+        index += 1;
+        try {
+          await tx.insert(subscriptionInvoices).values({
+            tenantId: sub.tenantId,
+            subscriptionId: sub.subscriptionId,
+            invoiceNumber: `INV-${now.getUTCFullYear()}${String(now.getUTCMonth() + 1).padStart(2, '0')}-${String(index).padStart(4, '0')}`,
+            periodStart,
+            periodEnd,
+            amount: sub.price,
+            currency: sub.currency,
+            status: 'issued',
+          });
+          created += 1;
+        } catch {
+          skipped += 1; // already invoiced for this period
+        }
+      }
+      return { created, skipped, periodStart, periodEnd };
+    });
+
+    await this.audit.record({
+      action: 'platform.billing.invoices_issued',
+      actorId,
+      actorEmail,
+      resourceType: 'subscription_invoice',
+      metadata: { ...result },
+    });
+    return result;
+  }
+
+  /** Mark an issued invoice as paid (records the payment moment). */
+  async markInvoicePaid(invoiceId: string, actorId: string, actorEmail: string) {
+    const invoice = await runAsPlatform(this.db, async (tx) => {
+      const [updated] = await tx
+        .update(subscriptionInvoices)
+        .set({ status: 'paid', paidAt: new Date() })
+        .where(and(eq(subscriptionInvoices.id, invoiceId), eq(subscriptionInvoices.status, 'issued')))
+        .returning();
+      return updated ?? null;
+    });
+    if (!invoice) throw new NotFoundException('Invoice not found or already settled.');
+
+    await this.audit.record({
+      action: 'platform.billing.invoice_paid',
+      actorId,
+      actorEmail,
+      resourceType: 'subscription_invoice',
+      resourceId: invoice.id,
+      metadata: { invoiceNumber: invoice.invoiceNumber, amount: invoice.amount },
+    });
+    return invoice;
   }
 
   // ── Commercial operations ────────────────────────────────────────────────

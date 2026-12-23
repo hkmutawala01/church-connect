@@ -7,6 +7,8 @@
  */
 import {
   boolean,
+  date,
+  foreignKey,
   index,
   integer,
   jsonb,
@@ -111,6 +113,40 @@ export const tenantSubscriptions = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [uniqueIndex('tenant_subscriptions_tenant_uq').on(t.tenantId)],
+);
+
+/**
+ * Billing records for subscriptions. One invoice per subscription per
+ * billing period (unique on subscription+periodStart — issuing twice is
+ * idempotent). Platform-domain data: written by the platform console /
+ * billing job, readable by the platform and the subscribing tenant.
+ */
+export const subscriptionInvoices = pgTable(
+  'subscription_invoices',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    subscriptionId: uuid('subscription_id').notNull(),
+    invoiceNumber: text('invoice_number').notNull(),
+    periodStart: date('period_start', { mode: 'string' }).notNull(),
+    periodEnd: date('period_end', { mode: 'string' }).notNull(),
+    amount: numeric('amount', { precision: 12, scale: 2 }).notNull(),
+    currency: text('currency').notNull().default('KES'),
+    /** issued | paid | void */
+    status: text('status').notNull().default('issued'),
+    issuedAt: timestamp('issued_at', { withTimezone: true }).notNull().defaultNow(),
+    paidAt: timestamp('paid_at', { withTimezone: true }),
+    notes: text('notes'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('subscription_invoices_period_uq').on(t.subscriptionId, t.periodStart),
+    uniqueIndex('subscription_invoices_number_uq').on(t.invoiceNumber),
+    index('subscription_invoices_tenant_idx').on(t.tenantId, t.status),
+    foreignKey({ columns: [t.subscriptionId], foreignColumns: [tenantSubscriptions.id], name: 'subscription_invoices_subscription_fk' }),
+  ],
 );
 
 /**

@@ -89,6 +89,27 @@ export class PlatformController {
     return this.platformService.plans();
   }
 
+  // ── Billing ─────────────────────────────────────────────────────────────
+
+  @Get('invoices')
+  @RequirePermissions('platform:subscriptions:read')
+  async invoices(@Query('status') status?: string, @Query('page') page?: number, @Query('pageSize') pageSize?: number) {
+    return this.platformService.listInvoices({ status, page, pageSize });
+  }
+
+  /** Issue this month's invoices for all live subscriptions (idempotent). */
+  @Post('invoices/issue')
+  @RequirePermissions('platform:subscriptions:write')
+  async issueInvoices(@CurrentUser() user: AuthenticatedUser) {
+    return this.platformService.issueInvoices(user.id, user.email);
+  }
+
+  @Post('invoices/:id/paid')
+  @RequirePermissions('platform:subscriptions:write')
+  async markInvoicePaid(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+    return this.platformService.markInvoicePaid(id, user.id, user.email);
+  }
+
   @Get('audit')
   @RequirePermissions('platform:audit:read')
   async audit(@Query('page') page?: number, @Query('pageSize') pageSize?: number) {

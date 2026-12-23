@@ -1,6 +1,8 @@
 import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
+import { z } from 'zod';
 import { eventCreateSchema, eventUpdateSchema, searchSchema, volunteerCreateSchema } from '@church-connect/validation';
+import { uuidSchema } from '@church-connect/validation';
 import { CurrentContext, RequirePermissions } from '../../common/auth.decorators';
 import type { TenantRequestContext } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
@@ -84,5 +86,53 @@ export class VolunteersController {
     @Body(new ZodValidationPipe(volunteerCreateSchema)) body: Record<string, unknown>,
   ) {
     return this.eventsService.createVolunteer(ctx.tenantId!, ctx.userId, body as never);
+  }
+
+  // ── Shift scheduling ─────────────────────────────────────────────────────
+
+  @Get('shifts')
+  @RequirePermissions('volunteers:read')
+  async shifts(@CurrentContext() ctx: TenantRequestContext, @Query('scope') scope?: string) {
+    return this.eventsService.listShifts(ctx.tenantId!, ctx.userId, scope === 'past' ? 'past' : 'upcoming');
+  }
+
+  @Post('shifts')
+  @RequirePermissions('volunteers:write')
+  async createShift(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Body(
+      new ZodValidationPipe(
+        z.object({
+          eventId: uuidSchema,
+          name: z.string().trim().min(1).max(120),
+          startsAt: z.string().datetime(),
+          endsAt: z.string().datetime().optional(),
+          capacity: z.number().int().min(1).max(100).optional(),
+        }),
+      ),
+    )
+    body: { eventId: string; name: string; startsAt: string; endsAt?: string; capacity?: number },
+  ) {
+    return this.eventsService.createShift(ctx.tenantId!, ctx.userId, body);
+  }
+
+  @Post('shifts/:id/assign')
+  @RequirePermissions('volunteers:write')
+  async assign(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(z.object({ volunteerId: uuidSchema }))) body: { volunteerId: string },
+  ) {
+    return this.eventsService.assignShift(ctx.tenantId!, ctx.userId, id, body.volunteerId);
+  }
+
+  @Patch('assignments/:id')
+  @RequirePermissions('volunteers:write')
+  async respond(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(z.object({ status: z.enum(['confirmed', 'declined']) }))) body: { status: 'confirmed' | 'declined' },
+  ) {
+    return this.eventsService.respondToAssignment(ctx.tenantId!, ctx.userId, id, body.status);
   }
 }
