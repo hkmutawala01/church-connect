@@ -120,6 +120,10 @@ See [docs/architecture/multi-tenancy.md](docs/architecture/multi-tenancy.md).
 - [Financial integrity rules](docs/architecture/finance.md)
 - [API reference](http://localhost:4000/docs) (generated OpenAPI, when running locally)
 - [Implementation status register](docs/production/README.md) — the honest list of what works today
+- [Final acceptance report](docs/production/ACCEPTANCE.md) — every acceptance criterion, verified status and evidence
+- [Operations runbook](docs/production/OPERATIONS.md) — deployment, backups, monitoring, incidents
+- [Security & data protection plan](docs/production/SECURITY.md)
+- [Kenya readiness & DPIA](docs/production/KENYA-READINESS.md)
 
 ## Status
 
@@ -136,6 +140,7 @@ Under active phased development. Each phase is a clean, pushed commit series on 
 | 6 | Digital ministry: sermons, discipleship, comms, worship, public site | Done |
 | 7 | Member mobile app (Expo) & member self-service API | Done — push notifications pending |
 | 8 | SaaS commercial platform: tenant lifecycle, subscriptions, export/offboarding, audit, analytics, automation | Done — self-registration & invoices pending |
+| 9 | Release hardening: security, backups + tested restore, containers/K8s, monitoring, docs, onboarding test | Done — pen-test & live M-Pesa credentials pending |
 
 See [docs/production/README.md](docs/production/README.md) for module-level detail and known limitations.
 

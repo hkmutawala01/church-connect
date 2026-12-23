@@ -51,9 +51,12 @@ export default async function PrivacyPage() {
           <h2 className="font-heading text-lg font-semibold text-[var(--cc-text)]">Retention and your rights</h2>
           <p className="mt-2">
             You may request a copy of your data, correction of inaccurate data, or deletion of your account
-            and personal data at any time by contacting {contact}. We honour account-deletion requests in
-            line with applicable data-protection law, subject to record-keeping obligations that apply to
-            the church.
+            and personal data at any time — see{' '}
+            <a href="/account-deletion" className="underline" style={{ color: 'var(--tenant-accent)' }}>
+              how to request account deletion
+            </a>{' '}
+            or contact {contact}. We honour account-deletion requests in line with applicable
+            data-protection law, subject to record-keeping obligations that apply to the church.
           </p>
         </div>
 

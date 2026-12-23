@@ -1,0 +1,26 @@
+# Church Connect API — production image (multi-stage, non-root).
+# Build from the repository root:
+#   podman build -f infrastructure/docker/Dockerfile.api -t church-connect-api .
+
+FROM node:22-alpine AS build
+WORKDIR /app
+RUN corepack enable
+COPY pnpm-workspace.yaml package.json pnpm-lock.yaml tsconfig.base.json ./
+COPY packages ./packages
+COPY apps/api ./apps/api
+RUN pnpm install --frozen-lockfile --filter @church-connect/api... \
+ && pnpm --filter @church-connect/api build
+
+FROM node:22-alpine AS runtime
+WORKDIR /app
+ENV NODE_ENV=production
+RUN corepack enable && addgroup -S app && adduser -S app -G app
+COPY --from=build /app/pnpm-workspace.yaml /app/package.json ./
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/packages ./packages
+COPY --from=build /app/apps/api/package.json ./apps/api/
+COPY --from=build /app/apps/api/dist ./apps/api/dist
+USER app
+EXPOSE 4000
+HEALTHCHECK --interval=30s --timeout=5s CMD wget -qO- http://127.0.0.1:4000/v1/health || exit 1
+CMD ["node", "apps/api/dist/main.js"]

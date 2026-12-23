@@ -1,0 +1,156 @@
+# Church Connect — Kubernetes deployment.
+#
+# Applies with:  kubectl apply -f infrastructure/k8s/
+# Secrets are created out-of-band (never committed):
+#   kubectl create secret generic church-connect-secrets \
+#     --from-literal=DATABASE_URL=... --from-literal=DATABASE_OWNER_URL=... \
+#     --from-literal=JWT_SECRET=... --from-literal=ENCRYPTION_KEY=...
+#
+# PostgreSQL is expected as a managed service or an operator-managed
+# cluster; a StatefulSet example is included for small deployments.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: church-connect
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: church-connect-secrets
+  namespace: church-connect
+type: Opaque
+stringData:
+  # Placeholder — overwrite with kubectl create secret / external secrets.
+  DATABASE_URL: "CHANGE_ME"
+  DATABASE_OWNER_URL: "CHANGE_ME"
+  JWT_SECRET: "CHANGE_ME"
+  ENCRYPTION_KEY: "CHANGE_ME"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: church-connect-config
+  namespace: church-connect
+data:
+  NODE_ENV: "production"
+  API_PORT: "4000"
+  DEMO_MODE: "false"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: church-connect
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: api }
+  template:
+    metadata:
+      labels: { app: api }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      containers:
+        - name: api
+          image: ghcr.io/hkmutawala01/church-connect-api:latest
+          ports: [{ containerPort: 4000 }]
+          envFrom:
+            - configMapRef: { name: church-connect-config }
+            - secretRef: { name: church-connect-secrets }
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: "1", memory: 512Mi }
+          readinessProbe:
+            httpGet: { path: /v1/health, port: 4000 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /v1/health, port: 4000 }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: church-connect
+spec:
+  selector: { app: api }
+  ports: [{ port: 4000, targetPort: 4000 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: church-connect
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: web }
+  template:
+    metadata:
+      labels: { app: web }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      containers:
+        - name: web
+          image: ghcr.io/hkmutawala01/church-connect-web:latest
+          ports: [{ containerPort: 3000 }]
+          env:
+            - name: API_INTERNAL_URL
+              value: "http://api.church-connect.svc.cluster.local:4000/v1"
+          envFrom:
+            - configMapRef: { name: church-connect-config }
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: "1", memory: 512Mi }
+          readinessProbe:
+            httpGet: { path: /, port: 3000 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: church-connect
+spec:
+  selector: { app: web }
+  ports: [{ port: 3000, targetPort: 3000 }]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: api
+  namespace: church-connect
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: api }
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
+---
+# TLS terminates at the ingress (HSTS + full CSP are set there; the API also
+# sets baseline headers itself). Each church's custom domain maps to the web
+# service via tenant_domains.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: church-connect
+  namespace: church-connect
+  annotations:
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+spec:
+  rules:
+    - host: app.churchconnect.example
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: web, port: { number: 3000 } } }

@@ -119,6 +119,26 @@ Legend: **Implemented** (works end-to-end) · **Partial** (core path works, gaps
 | Public tenant self-registration (new church signup) | Planned | Requires public onboarding flow + verification workflow |
 | Invoices / billing for subscriptions | Planned | Plan changes recorded; invoice generation pending |
 
+### Phase 9 (commit "Phase 9") — release hardening & production readiness
+
+| Item | Status | Notes |
+| --- | --- | --- |
+| Auth brute-force rate limiting (login/register/refresh) | Implemented | Per-IP sliding window; verified live during test runs |
+| Security headers (CSP, XFO, nosniff, Referrer/Permissions-Policy) | Implemented | API middleware; HSTS at ingress |
+| CI branch trigger fix | Implemented | `.github/workflows/ci.yaml` |
+| Container images (API + web) | Implemented | Multi-stage, non-root, healthchecked (Podman/Docker) |
+| Kubernetes manifests | Implemented | Deployments, services, HPA, ingress, secrets template |
+| Monitoring configs | Implemented | Prometheus scrape + alert rules |
+| Backup + restore drill | Implemented & PASSED | 87 tables / 2,592 rows restored to scratch DB; RLS 83 tables; ledger diff 0 |
+| Public account-deletion page (app-store compliance) | Implemented | `/account-deletion` linked from privacy policy |
+| Second-church onboarding test | Implemented & PASSED | 14/14 — new church onboarded, isolated, offboarded |
+| Acceptance report | Implemented | ACCEPTANCE.md — every PART 20 criterion mapped honestly |
+| Operations runbook | Implemented | OPERATIONS.md |
+| Security & data protection plan | Implemented | SECURITY.md |
+| Kenya readiness checklist + DPIA draft | Implemented | KENYA-READINESS.md |
+| Penetration test | Pending | Release gate |
+| Push notification relay | Pending | In-app only today |
+
 ## Remaining roadmap
 
 | Item | Status |
@@ -129,6 +149,16 @@ Legend: **Implemented** (works end-to-end) · **Partial** (core path works, gaps
 | MFA (TOTP) | Planned |
 | Phone-number login | Planned |
 | Email / SMS channel adapters | Planned |
+
+## Controlled documents in this pack
+
+| Document | Purpose |
+| --- | --- |
+| This register | Implementation status, module by module |
+| [ACCEPTANCE.md](ACCEPTANCE.md) | Final acceptance criteria → verified status + evidence |
+| [OPERATIONS.md](OPERATIONS.md) | Deploy, migrate, backup/restore, monitoring, incidents |
+| [SECURITY.md](SECURITY.md) | Security & data protection plan |
+| [KENYA-READINESS.md](KENYA-READINESS.md) | Regulatory gates, DPIA draft |
 
 ## Release gates (before real member/financial data)
 

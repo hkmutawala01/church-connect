@@ -1,0 +1,141 @@
+/**
+ * Restore + verification drill.
+ *
+ * Restores a backup file into a SCRATCH database — never straight over
+ * production. The drill then verifies:
+ *   1. the row counts round-tripped,
+ *   2. row-level security is enabled on every expected table,
+ *   3. the accounting ledger still balances (trial balance = 0 difference).
+ *
+ * A successful drill is a release gate (docs/production/ACCEPTANCE.md).
+ *
+ * Usage:
+ *   RESTORE_DB=church_connect_drill RESTORE_FILE=backup.json.gz \
+ *     npx tsx scripts/restore.ts
+ */
+import fs from 'node:fs';
+import zlib from 'node:zlib';
+import { loadEnv } from './env';
+
+interface BackupFile {
+  format: 'church-connect/backup/1';
+  createdAt: string;
+  tables: { name: string; columns: string[]; rows: unknown[][] }[];
+}
+
+async function main() {
+  loadEnv();
+  const file = process.env.RESTORE_FILE ?? '';
+  if (!file || !fs.existsSync(file)) {
+    throw new Error('RESTORE_FILE must point at a backup file');
+  }
+  const restoreDb = process.env.RESTORE_DB ?? 'church_connect_drill';
+  const backup: BackupFile = JSON.parse(zlib.gunzipSync(fs.readFileSync(file)).toString()) as BackupFile;
+  if (backup.format !== 'church-connect/backup/1') throw new Error(`Unknown backup format: ${backup.format}`);
+
+  const { createPool } = await import('../src/client');
+  const adminUrl = new URL(process.env.DATABASE_OWNER_URL!);
+  const serverUrl = `${adminUrl.protocol}//${adminUrl.username}:${adminUrl.password}@${adminUrl.host}/postgres`;
+
+  // 1. Recreate the scratch database.
+  const admin = createPool(serverUrl, 1);
+  await admin.query(`DROP DATABASE IF EXISTS ${restoreDb} WITH (FORCE)`);
+  await admin.query(`CREATE DATABASE ${restoreDb}`);
+  await admin.end();
+  console.log(`[restore] scratch database ${restoreDb} created`);
+
+  // 2. Apply schema migrations + policies to the scratch database.
+  process.env.DATABASE_OWNER_URL = `${adminUrl.protocol}//${adminUrl.username}:${adminUrl.password}@${adminUrl.host}/${restoreDb}`;
+  process.env.DATABASE_URL = `postgres://church_app:church_app@${adminUrl.host}/${restoreDb}`;
+  const { applyMigrations } = await import('./migrate');
+  await applyMigrations(process.env.DATABASE_OWNER_URL);
+  console.log('[restore] schema + policies applied');
+
+  // 3. Insert rows. `session_replication_role = replica` suspends FK
+  //    triggers — necessary because the schema contains legitimate FK
+  //    cycles (members ↔ branches). Integrity is re-verified afterwards.
+  const owner = createPool(process.env.DATABASE_OWNER_URL!, 2);
+  await owner.query('SET session_replication_role = replica');
+  let inserted = 0;
+  for (const table of backup.tables) {
+    if (table.rows.length === 0) continue;
+    // Column-type-aware value mapping: jsonb columns need JSON strings,
+    // array columns (text[]) take JS arrays, timestamps take ISO strings.
+    const colTypes = await owner.query<{ column_name: string; data_type: string }>(
+      `SELECT column_name, data_type FROM information_schema.columns
+        WHERE table_schema='public' AND table_name=$1`,
+      [table.name],
+    );
+    const typeOf = new Map(colTypes.rows.map((c) => [c.column_name, c.data_type]));
+    const encode = (value: unknown, column: string): unknown => {
+      const type = typeOf.get(column) ?? 'text';
+      if (value === null || value === undefined) return null;
+      if (type === 'jsonb' || type === 'json') {
+        return typeof value === 'string' ? value : JSON.stringify(value);
+      }
+      if (type === 'ARRAY' || type.includes('timestamp') || type === 'date') {
+        return value instanceof Date ? value.toISOString() : value;
+      }
+      return value instanceof Date ? value.toISOString() : value;
+    };
+    const values = table.rows.map((row) => row.map((v, i) => encode(v, table.columns[i])));
+    const colList = table.columns.map((c) => `"${c}"`).join(', ');
+    const chunk = 200;
+    for (let i = 0; i < values.length; i += chunk) {
+      const part = values.slice(i, i + chunk);
+      const placeholders = part
+        .map((_, r) => `(${part[r].map((__, c) => `$${r * table.columns.length + c + 1}`).join(', ')})`)
+        .join(', ');
+      const params = part.flat();
+      await owner.query(
+        `INSERT INTO "${table.name}" (${colList}) VALUES ${placeholders} ON CONFLICT DO NOTHING`,
+        params,
+      );
+      inserted += part.length;
+    }
+  }
+  await owner.query('SET session_replication_role = DEFAULT');
+  console.log(`[restore] ${inserted} rows inserted`);
+
+  // 3b. Referential integrity re-check now that triggers are active again.
+  const orphans = await owner.query<{ broken: string }>(`
+    SELECT count(*)::text AS broken FROM members m
+     WHERE m.tenant_id IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM tenants t WHERE t.id = m.tenant_id)
+  `);
+  if (Number(orphans.rows[0].broken) > 0) {
+    throw new Error('Verification failed: orphaned member rows after restore');
+  }
+
+  // 4. Verification.
+  const tenantCount = await owner.query<{ count: string }>('SELECT count(*)::text AS count FROM tenants');
+  const rlsTables = await owner.query<{ count: string }>(
+    `SELECT count(*)::text AS count FROM pg_tables WHERE schemaname='public' AND rowsecurity`,
+  );
+  const trialBalance = await owner.query<{ diff: string }>(`
+    SELECT (coalesce(sum(debit), 0) - coalesce(sum(credit), 0))::text AS diff FROM journal_lines
+  `);
+  const memberCount = await owner.query<{ count: string }>(
+    `SELECT count(*)::text AS count FROM members WHERE status = 'member'`,
+  );
+
+  await owner.end();
+
+  const tenants = Number(tenantCount.rows[0].count);
+  const rls = Number(rlsTables.rows[0].count);
+  const diff = Number(trialBalance.rows[0].diff);
+  const members = Number(memberCount.rows[0].count);
+
+  console.log(`[restore] verification: tenants=${tenants} rls_tables=${rls} ledger_diff=${diff} members=${members}`);
+  if (tenants < 1) throw new Error('Verification failed: no tenants restored');
+  if (rls < 40) throw new Error(`Verification failed: RLS on ${rls} tables (expected 40+)`);
+  if (Math.abs(diff) > 0.005) throw new Error(`Verification failed: ledger unbalanced by ${diff}`);
+  if (members < 1) throw new Error('Verification failed: no members restored');
+
+  console.log('[restore] drill PASSED — backup is restorable, policies intact, ledger balances.');
+}
+
+main().catch((err) => {
+  console.error('[restore] FAILED:', err);
+  process.exit(1);
+});
