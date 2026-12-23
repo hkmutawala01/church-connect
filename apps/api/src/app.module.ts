@@ -13,6 +13,7 @@ import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { OperationsModule } from './modules/operations/operations.module';
 import { FinanceModule } from './modules/finance/finance.module';
 import { CareModule } from './modules/care/care.module';
+import { DigitalModule } from './modules/digital/digital.module';
 
 @Module({
   imports: [
@@ -26,6 +27,7 @@ import { CareModule } from './modules/care/care.module';
     OperationsModule,
     FinanceModule,
     CareModule,
+    DigitalModule,
   ],
   providers: [
     // Execution order: authenticate → resolve scope (tenant/platform) →

@@ -1,9 +1,11 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, eq, gte, asc } from 'drizzle-orm';
+import { and, desc, eq, gte, asc, sql } from 'drizzle-orm';
 import {
   type Db,
   branches,
   events,
+  sermons,
+  members,
   runAsPublic,
   services,
   tenantBranding,
@@ -98,6 +100,43 @@ export class PublicTenantService {
 
     if (!info) throw new NotFoundException('Church not found.');
     return info;
+  }
+
+  /** Published sermon archive for the public website. */
+  async listPublicSermons(slug: string) {
+    return runAsPublic(this.db, async (tx) => {
+      const [tenant] = await tx
+        .select({ id: tenants.id })
+        .from(tenants)
+        .where(eq(tenants.slug, slug))
+        .limit(1);
+      if (!tenant) throw new NotFoundException('Church not found.');
+      const rows = await tx
+        .select({
+          id: sermons.id,
+          title: sermons.title,
+          description: sermons.description,
+          scriptureRef: sermons.scriptureRef,
+          preachedAt: sermons.preachedAt,
+          durationSeconds: sermons.durationSeconds,
+          audioMediaId: sermons.audioMediaId,
+          speakerName: members.firstName
+            ? sql<string | null>`${members.firstName} || ' ' || ${members.lastName}`
+            : sql<string | null>`null`,
+        })
+        .from(sermons)
+        .leftJoin(members, eq(members.id, sermons.speakerMemberId))
+        .where(and(eq(sermons.tenantId, tenant.id), eq(sermons.status, 'published')))
+        .orderBy(desc(sermons.preachedAt))
+        .limit(30);
+      return {
+        items: rows.map((row) => ({
+          ...row,
+          speakerName: row.speakerName,
+          audioUrl: row.audioMediaId ? `/v1/media/${row.audioMediaId}/stream` : null,
+        })),
+      };
+    });
   }
 
   /** Upcoming published public events for the public website. */

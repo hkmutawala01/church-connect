@@ -18,8 +18,8 @@ export class AttendanceService {
   constructor(@Inject(DB) private readonly db: Db) {}
 
   async services(tenantId: string, userId: string) {
-    return runAsTenant(this.db, tenantId, async (tx) =>
-      tx
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      return tx
         .select({
           id: services.id,
           name: services.name,
@@ -30,8 +30,8 @@ export class AttendanceService {
         .from(services)
         .leftJoin(branches, eq(branches.id, services.branchId))
         .where(eq(services.isActive, true))
-        .orderBy(services.dayOfWeek, services.startTime),
-    , userId);
+        .orderBy(services.dayOfWeek, services.startTime);
+    }, userId);
   }
 
   async sessions(tenantId: string, userId: string, query: { serviceId?: string; from?: string }) {

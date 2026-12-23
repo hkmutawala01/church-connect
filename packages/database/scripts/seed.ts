@@ -189,6 +189,23 @@ export async function runSeed(db: Db): Promise<SeedResult> {
           'We make disciples through vibrant worship, sound teaching, authentic fellowship and compassionate outreach to our city and beyond.',
         leadershipIntro:
           'HKM Ministries is led by a team of pastors and elders who shepherd the congregation with transparency and care.',
+        leaders: [
+          { name: 'Mary Achieng', role: 'Senior Pastor', bio: 'Teaching and vision — guiding the church into the fullness of life in Christ.' },
+          { name: 'Samuel Otieno', role: 'Branch Pastor — Ruai', bio: 'Shepherding our Ruai family with pastoral care and discipleship.' },
+          { name: 'David Mwangi', role: 'Church Oversight', bio: 'Governance and stewardship across the ministry.' },
+        ],
+        giving: {
+          paybillNumber: '247247',
+          accountName: 'HKM MINISTRIES',
+          instructions:
+            'Use your registered phone number as the account number so your gift is receipted automatically. You can also give to a specific fund in the member app.',
+        },
+        livestream: {
+          url: 'https://youtube.com/@hkm-ministries/live',
+          scheduleNote: 'We stream every Sunday from 09:30 EAT.',
+        },
+        privacyNote:
+          'We treat your information as a sacred trust. If you have any question about how your data is handled, speak to any pastor or write to us.',
         contactEmail: 'info@hkm-ministries.example',
         contactPhone: '+254 700 000 001',
         address: 'Mombasa Road, Nairobi, Kenya',
@@ -204,6 +221,17 @@ export async function runSeed(db: Db): Promise<SeedResult> {
         vision: 'A city renewed by the living Word.',
         mission: 'To teach, equip and send disciples into every sphere of life.',
         leadershipIntro: 'Led by a pastoral team supported by elders and ministry leaders.',
+        leaders: [
+          { name: 'Joseph Kimani', role: 'Lead Pastor', bio: 'Preaching and teaching ministry.' },
+          { name: 'Esther Nduta', role: 'Church Administrator', bio: 'Operations and member care.' },
+        ],
+        giving: {
+          paybillNumber: '522522',
+          accountName: 'LIVING WORD CHAPEL',
+        },
+        livestream: {
+          scheduleNote: 'Livestream details are announced in the weekly bulletin.',
+        },
         contactEmail: 'hello@living-word.example',
         contactPhone: '+254 700 000 002',
         address: 'Westlands, Nairobi, Kenya',
@@ -474,7 +502,15 @@ export async function runSeed(db: Db): Promise<SeedResult> {
     ),
   });
 
-  // ── 11. Seed audit entry ──────────────────────────────────────────────────
+  // ── 11. Digital ministry (sermons, discipleship, comms)
+  const { seedDigital } = await import('./seed-digital');
+  await seedDigital(db, {
+    hkmTenantId: hkm.id,
+    hkmMemberIds: hkmMemberRows.filter((r) => r.status === 'member').map((r) => r.id),
+    hkmSpeakerMemberId: hkmMemberRows.find((r) => r.email === 'seniorpastor@hkm.example')?.id ?? null,
+  });
+
+  // ── 12. Seed audit entry ──────────────────────────────────────────────────
   await db.insert(auditLogs).values({
     tenantId: hkm.id,
     action: 'tenant.seeded',

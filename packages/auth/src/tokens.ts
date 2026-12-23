@@ -66,7 +66,8 @@ export function refreshCookieOptions(isProduction: boolean, maxAgeMs = REFRESH_T
     sameSite: 'lax' as const,
     secure: isProduction,
     path: '/',
-    maxAge: Math.floor(maxAgeMs / 1000),
+    // Express res.cookie expects MILLISECONDS.
+    maxAge: maxAgeMs,
   };
 }
 
@@ -76,6 +77,7 @@ export function accessCookieOptions(isProduction: boolean, ttlSeconds = ACCESS_T
     sameSite: 'lax' as const,
     secure: isProduction,
     path: '/',
-    maxAge: ttlSeconds,
+    // Express res.cookie expects MILLISECONDS.
+    maxAge: ttlSeconds * 1000,
   };
 }

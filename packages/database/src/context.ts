@@ -24,6 +24,8 @@ export interface AppContext {
    * SELECT on curated public content (registry, branding, schedule) and
    * nothing else. */
   public?: boolean;
+  /** True only for the background job worker claiming due jobs. */
+  worker?: boolean;
 }
 
 export async function runWithContext<T>(
@@ -43,6 +45,9 @@ export async function runWithContext<T>(
     }
     if (ctx.public) {
       await tx.execute(sql`SELECT set_config('app.public', 'on', true)`);
+    }
+    if (ctx.worker) {
+      await tx.execute(sql`SELECT set_config('app.worker', 'on', true)`);
     }
     return fn(tx);
   });

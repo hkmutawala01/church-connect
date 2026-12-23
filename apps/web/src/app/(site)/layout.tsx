@@ -18,9 +18,13 @@ export default async function SiteLayout({ children }: { children: React.ReactNo
             <span className="font-heading text-lg font-semibold tracking-wide">{name}</span>
           </Link>
           <nav className="hidden md:flex items-center gap-6 text-sm">
-            <Link href="/events" className="opacity-80 hover:opacity-100 transition">Events</Link>
             <Link href="/about" className="opacity-80 hover:opacity-100 transition">About</Link>
-            <Link href="/branches" className="opacity-80 hover:opacity-100 transition">Branches</Link>
+            <Link href="/plan-a-visit" className="opacity-80 hover:opacity-100 transition">Plan a visit</Link>
+            <Link href="/sermons" className="opacity-80 hover:opacity-100 transition">Sermons</Link>
+            <Link href="/events" className="opacity-80 hover:opacity-100 transition">Events</Link>
+            <Link href="/ministries" className="opacity-80 hover:opacity-100 transition">Ministries</Link>
+            <Link href="/give" className="opacity-80 hover:opacity-100 transition">Give</Link>
+            <Link href="/prayer" className="opacity-80 hover:opacity-100 transition">Prayer</Link>
             <Link href="/contact" className="opacity-80 hover:opacity-100 transition">Contact</Link>
           </nav>
           <Link
@@ -45,6 +49,15 @@ export default async function SiteLayout({ children }: { children: React.ReactNo
             <p>{settings.address ?? '—'}</p>
             <p>{settings.contactPhone ?? ''}</p>
             <p>{settings.contactEmail ?? ''}</p>
+          </div>
+          <div>
+            <p className="font-semibold text-white mb-2">Explore</p>
+            <ul className="space-y-1">
+              <li><Link href="/leadership" className="hover:text-white transition">Leadership</Link></li>
+              <li><Link href="/branches" className="hover:text-white transition">Our branches</Link></li>
+              <li><Link href="/livestream" className="hover:text-white transition">Livestream</Link></li>
+              <li><Link href="/privacy" className="hover:text-white transition">Privacy policy</Link></li>
+            </ul>
           </div>
           <div>
             <p className="font-semibold text-white mb-2">Platform</p>

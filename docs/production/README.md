@@ -41,7 +41,64 @@ Legend: **Implemented** (works end-to-end) · **Partial** (core path works, gaps
 
 ## Later phases
 
-Populated as phases land. See the repository's phase commits and the README status table.
+### Phase 3 (commit "Phase 3") — people & church operations
+
+| Item | Status | Notes |
+| --- | --- | --- |
+| Members CRM (list/search/create/update, membership numbers) | Implemented | `/v1/members` + admin People section |
+| Families | Implemented | `/v1/families` |
+| Visitors & follow-up workflow | Implemented | `/v1/visitors` |
+| Attendance (sessions, roster check-in, headcounts, trends) | Implemented | `/v1/attendance` |
+| Ministries & membership | Implemented | `/v1/ministries` |
+| Small groups | Implemented | `/v1/groups` |
+| Events & registration | Implemented | `/v1/events` |
+| Volunteers | Implemented | `/v1/volunteers` (directory + skills) |
+
+### Phase 4 (commit "Phase 4") — financial engine
+
+| Item | Status | Notes |
+| --- | --- | --- |
+| Funds, donations, receipts | Implemented | Atomic donation → payment → receipt → ledger |
+| Double-entry ledger, trial balance, reversals | Implemented | Posted entries immutable & balanced |
+| Expense requests & approval workflow | Implemented | `/v1/accounting/expenses` |
+| Bank accounts & reconciliation | Implemented | `/v1/accounting/bank` |
+| M-Pesa Daraja (live provider) | Pending configuration | Simulated provider for development; Daraja adapter pending credentials |
+
+### Phase 5 (commit "Phase 5") — pastoral & care
+
+| Item | Status | Notes |
+| --- | --- | --- |
+| Prayer requests (visibility levels) | Implemented | `/v1/prayer` |
+| Pastoral cases, confidential notes, visits | Implemented | `/v1/pastoral` |
+| Welfare cases, assessments, disbursements | Implemented | `/v1/welfare` |
+| Children's registry, classrooms, secure check-in/out | Implemented | Pickup verification; `/v1/children` |
+| Safeguarding incidents (separate permission) | Implemented | `safeguarding:read` gate |
+
+### Phase 6 (commit "Phase 6") — digital ministry
+
+| Item | Status | Notes |
+| --- | --- | --- |
+| Sermons: create/publish, audio upload & streaming | Implemented | Drafts never public; RLS-guarded media stream |
+| Sermon series | Implemented | |
+| Bible reading plans & member progress | Implemented | |
+| Discipleship courses, modules, lessons, enrollments | Implemented | |
+| Announcements & message campaigns (in-app) | Implemented | Dispatch via PostgreSQL job queue (SKIP LOCKED) |
+| Job worker (claim/dispatch/retry, worker RLS context) | Implemented | Fixed: claim now executes on the tenant-context transaction |
+| Worship planning (song library, service plans, team) | Implemented | `/v1/worship` |
+| Public website: leadership, ministries, livestream, give, plan-a-visit, prayer, privacy pages | Implemented | Settings-driven per tenant; public RLS policies |
+| Public visitor registration & prayer intake (rate limited) | Implemented | Per-IP sliding window; anonymous-safe |
+| Email / SMS / push channels | Planned | Channel adapter interface exists; SMTP/SMS adapters pending |
+
+## Remaining roadmap
+
+| Item | Status |
+| --- | --- |
+| Platform console: subscription management, entitlements, usage, suspend/reactivate, offboarding | Planned (overview + tenant registry exist) |
+| Member mobile app (Expo) | Not started |
+| Analytics & reporting module | Planned |
+| Automation rules engine | Planned |
+| MFA (TOTP) | Planned |
+| Phone-number login | Planned |
 
 ## Release gates (before real member/financial data)
 

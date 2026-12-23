@@ -181,8 +181,11 @@ export class VisitorsService {
   }
 
   async services(tenantId: string, userId: string) {
-    return runAsTenant(this.db, tenantId, async (tx) =>
-      tx.select({ id: services.id, name: services.name }).from(services).where(eq(services.isActive, true)),
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      return tx
+        .select({ id: services.id, name: services.name })
+        .from(services)
+        .where(eq(services.isActive, true));
     }, userId);
   }
 }

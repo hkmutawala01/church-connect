@@ -133,9 +133,9 @@ Under active phased development. Each phase is a clean, pushed commit series on 
 | 3 | People & operations (members, attendance, events…) | Done |
 | 4 | Finance engine & double-entry accounting | Done |
 | 5 | Pastoral care, prayer, welfare, children & safeguarding | Done |
-| 6 | Digital ministry: sermons, discipleship, communication | Done |
-| 7 | SaaS platform console & subscriptions | Done |
-| 8 | Mobile app & release hardening | Done |
+| 6 | Digital ministry: sermons, discipleship, comms, worship, public site | Done |
+| 7 | SaaS platform console & subscriptions | In progress — console has overview + tenant registry; subscriptions UI pending |
+| 8 | Mobile app & release hardening | Not started |
 
 See [docs/production/README.md](docs/production/README.md) for module-level detail and known limitations.
 

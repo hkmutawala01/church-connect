@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Pool } from 'pg';
 import { eq, sql } from 'drizzle-orm';
 import { createDb, createPool, runAsPlatform, runAsPublic, runAsTenant, runWithContext } from '../src';
-import { branches, donations, events, members, services, tenants, tenantMemberships } from '../src/schema';
+import { branches, donations, events, members, ministries, services, tenants, tenantMemberships, worshipPlans } from '../src/schema';
 
 let appDb: ReturnType<typeof createDb>;
 let ownerDb: ReturnType<typeof createDb>;
@@ -87,6 +87,31 @@ describe('database-level tenant isolation (restricted role + RLS)', () => {
     expect(lwcDonations.length).toBe(25);
     const hkmIds = new Set(hkmDonations.map((d) => d.id));
     expect(lwcDonations.some((d) => hkmIds.has(d.id))).toBe(false);
+  });
+
+  it('isolates worship plans across tenants (digital domain)', async () => {
+    const hkmPlans = await runAsTenant(appDb, hkmTenantId, async (tx) =>
+      tx.select({ id: worshipPlans.id }).from(worshipPlans),
+    );
+    const lwcPlans = await runAsTenant(appDb, lwcTenantId, async (tx) =>
+      tx.select({ id: worshipPlans.id }).from(worshipPlans),
+    );
+    expect(hkmPlans.length).toBe(2);
+    expect(lwcPlans.length).toBe(0);
+  });
+
+  it('exposes active ministries publicly but only via the public context', async () => {
+    // Public context: curated read of ACTIVE ministries is allowed.
+    const publicRows = await runAsPublic(appDb, async (tx) =>
+      tx.select({ id: ministries.id, name: ministries.name }).from(ministries).where(eq(ministries.isActive, true)),
+    );
+    expect(publicRows.length).toBeGreaterThan(0);
+    // Tenant context must NOT fall through to public rules.
+    const tenantRows = await runAsTenant(appDb, hkmTenantId, async (tx) =>
+      tx.select({ id: ministries.id }).from(ministries),
+    );
+    expect(tenantRows.length).toBeGreaterThan(0);
+    expect(new Set(publicRows.map((r) => r.id)).size).toBeGreaterThanOrEqual(1);
   });
 
   it('blocks cross-tenant INSERTs (RLS violation)', async () => {

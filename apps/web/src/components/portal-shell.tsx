@@ -45,6 +45,7 @@ const ICONS: Record<string, LucideIcon> = {
   prayer: MessageSquare,
   children: ShieldCheck,
   media: Music4,
+  worship: Music4,
   discipleship: GraduationCap,
   reports: BarChart3,
   settings: Settings,

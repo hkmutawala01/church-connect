@@ -60,6 +60,17 @@ export interface PublicSettings {
   vision?: string;
   mission?: string;
   leadershipIntro?: string;
+  leaders?: { name: string; role: string; bio?: string }[];
+  giving?: {
+    paybillNumber?: string;
+    accountName?: string;
+    instructions?: string;
+  };
+  livestream?: {
+    url?: string;
+    scheduleNote?: string;
+  };
+  privacyNote?: string;
   contactEmail?: string;
   contactPhone?: string;
   address?: string;

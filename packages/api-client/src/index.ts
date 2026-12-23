@@ -154,6 +154,33 @@ export function createApiClient(options: ApiClientOptions) {
     public: {
       tenants: () => request<{ items: TenantSummary[] }>('/public/tenants'),
       tenant: (slug: string) => request<PublicTenantInfo>(`/public/tenant/${slug}`),
+      tenantSermons: (slug: string) =>
+        request<{
+          items: {
+            id: string;
+            title: string;
+            description: string | null;
+            scriptureRef: string | null;
+            preachedAt: string;
+            durationSeconds: number | null;
+            speakerName: string | null;
+            audioUrl: string | null;
+          }[];
+        }>(`/public/tenant/${slug}/sermons`),
+      tenantMinistries: (slug: string) =>
+        request<{
+          items: { id: string; name: string; description: string | null; category: string | null }[];
+        }>(`/public/tenant/${slug}/ministries`),
+      registerVisitor: (slug: string, body: { fullName: string; phone?: string; email?: string; note?: string }) =>
+        request<{ reference: string }>(`/public/tenant/${slug}/visitor-registration`, {
+          method: 'POST',
+          body,
+        }),
+      submitPrayerRequest: (slug: string, body: { title?: string; content: string; isAnonymous?: boolean }) =>
+        request<{ reference: string }>(`/public/tenant/${slug}/prayer-requests`, {
+          method: 'POST',
+          body,
+        }),
       tenantEvents: (slug: string) =>
         request<{
           items: {
@@ -688,6 +715,129 @@ export function createApiClient(options: ApiClientOptions) {
         }>('/children/safeguarding/incidents'),
       createIncident: (body: Record<string, unknown>) =>
         request<{ id: string }>('/children/safeguarding/incidents', { method: 'POST', body }),
+    },
+
+    sermons: {
+      list: (status?: string) =>
+        request<{
+          items: {
+            id: string;
+            title: string;
+            description: string | null;
+            scriptureRef: string | null;
+            preachedAt: string;
+            status: string;
+            publishedAt: string | null;
+            durationSeconds: number | null;
+            seriesTitle: string | null;
+            speakerName: string | null;
+            hasAudio: boolean;
+          }[];
+        }>('/sermons', { query: { status } }),
+      series: () =>
+        request<{ items: { id: string; title: string; description: string | null; sermonCount: number }[] }>(
+          '/sermons/series',
+        ),
+      create: (body: Record<string, unknown>) => request<{ id: string }>('/sermons', { method: 'POST', body }),
+      publish: (id: string) => request<{ id: string; status: string }>(`/sermons/${id}/publish`, { method: 'POST' }),
+    },
+
+    discipleship: {
+      plans: () =>
+        request<{
+          items: { id: string; title: string; description: string | null; durationDays: number; participants: number }[];
+        }>('/discipleship/plans'),
+      courses: () =>
+        request<{
+          items: { id: string; title: string; description: string | null; status: string; lessonCount: number; enrolledCount: number }[];
+        }>('/discipleship/courses'),
+      courseDetail: (id: string) => request<Record<string, unknown>>(`/discipleship/courses/${id}`),
+    },
+
+    comms: {
+      announcements: () =>
+        request<{
+          items: { id: string; title: string; body: string; audience: string; publishedAt: string }[];
+        }>('/comms/announcements'),
+      createAnnouncement: (body: Record<string, unknown>) =>
+        request<{ id: string }>('/comms/announcements', { method: 'POST', body }),
+      campaigns: () =>
+        request<{
+          items: {
+            id: string;
+            channel: string;
+            title: string;
+            body: string;
+            status: string;
+            recipientCount: number;
+            sentCount: number;
+            createdAt: string;
+            sentAt: string | null;
+          }[];
+        }>('/comms/campaigns'),
+      createCampaign: (body: Record<string, unknown>) =>
+        request<{ id: string; status: string }>('/comms/campaigns', { method: 'POST', body }),
+      notifications: (memberId?: string) =>
+        request<{
+          items: { id: string; type: string; title: string; body: string | null; readAt: string | null; createdAt: string }[];
+        }>('/comms/notifications', { query: { memberId } }),
+      markRead: (id: string) =>
+        request<{ id: string }>(`/comms/notifications/${id}/read`, { method: 'PATCH' }),
+      jobStats: () => request<{ queued: number; processing: number; failed: number }>('/comms/jobs'),
+    },
+
+    worship: {
+      songs: () =>
+        request<{
+          items: {
+            id: string;
+            title: string;
+            author: string | null;
+            theme: string | null;
+            usualKey: string | null;
+            lastUsedAt: string | null;
+            timesUsed: number;
+          }[];
+        }>('/worship/songs'),
+      createSong: (body: Record<string, unknown>) =>
+        request<{ id: string }>('/worship/songs', { method: 'POST', body }),
+      plans: (status?: string) =>
+        request<{
+          items: {
+            id: string;
+            title: string;
+            planDate: string;
+            status: string;
+            notes: string | null;
+            branchName: string | null;
+            serviceName: string | null;
+            songCount: number;
+            teamCount: number;
+          }[];
+        }>('/worship/plans', { query: { status } }),
+      planDetail: (id: string) =>
+        request<{
+          id: string;
+          title: string;
+          planDate: string;
+          status: string;
+          notes: string | null;
+          branchName: string | null;
+          serviceName: string | null;
+          songs: { id: string; position: number; songKey: string | null; notes: string | null; songId: string; title: string; author: string | null; usualKey: string | null }[];
+          team: { id: string; role: string; notes: string | null; memberId: string; memberName: string }[];
+        }>(`/worship/plans/${id}`),
+      createPlan: (body: Record<string, unknown>) =>
+        request<{ id: string }>('/worship/plans', { method: 'POST', body }),
+      addSongToPlan: (planId: string, body: { songId: string; songKey?: string; notes?: string }) =>
+        request<{ id: string }>(`/worship/plans/${planId}/songs`, { method: 'POST', body }),
+      assignTeamMember: (planId: string, body: { memberId: string; role: string; notes?: string }) =>
+        request<{ id: string }>(`/worship/plans/${planId}/team`, { method: 'POST', body }),
+      updatePlanStatus: (planId: string, status: 'draft' | 'ready' | 'completed') =>
+        request<{ id: string; status: string }>(`/worship/plans/${planId}/status`, {
+          method: 'PATCH',
+          body: { status },
+        }),
     },
 
     dashboard: {
