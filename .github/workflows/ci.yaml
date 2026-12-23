@@ -23,7 +23,7 @@ jobs:
           --health-timeout 3s
           --health-retries 20
     env:
-      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/church_connect_test
+      DATABASE_URL: postgres://church_app:church_app@127.0.0.1:5432/church_connect_test
       DATABASE_OWNER_URL: postgres://postgres:postgres@127.0.0.1:5432/church_connect_test
       JWT_SECRET: ci-test-secret-ci-test-secret-ci-test
       DEMO_MODE: "true"

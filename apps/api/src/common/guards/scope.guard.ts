@@ -1,0 +1,125 @@
+import { Inject, type CanActivate, type ExecutionContext, ForbiddenException, Injectable } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { and, eq, isNull } from 'drizzle-orm';
+import {
+  type Db,
+  permissions as permissionsTable,
+  rolePermissions,
+  runWithContext,
+  tenantMemberships,
+  tenants,
+  userRoles,
+} from '@church-connect/database';
+import {
+  type AuthenticatedRequest,
+  type RouteScope,
+  ROUTE_SCOPE_KEY,
+} from '../auth.decorators';
+import { DB } from '../tokens';
+
+/**
+ * Global scope guard — the multi-tenant authorization heart of the API.
+ *
+ *  * Tenant scope (default): the tenant id comes from the signed JWT claim
+ *    (issued only after the server verified a membership), and membership is
+ *    re-verified against the database on EVERY request. A client-supplied
+ *    tenant id is never trusted.
+ *
+ *  * Platform scope: requires the platform-staff flag plus a platform role;
+ *    the resulting context carries platform permissions only — the platform
+ *    operator never receives tenant-data permissions.
+ *
+ *  * Self scope: authenticated user without tenant context.
+ */
+@Injectable()
+export class ScopeGuard implements CanActivate {
+  constructor(
+    private readonly reflector: Reflector,
+    @Inject(DB) private readonly db: Db,
+  ) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const scope =
+      this.reflector.getAllAndOverride<RouteScope | undefined>(ROUTE_SCOPE_KEY, [
+        context.getHandler(),
+        context.getClass(),
+      ]) ?? 'tenant';
+
+    const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
+    const user = request.user;
+    if (!user) return true; // public route (no @Public but auth passed anyway is impossible)
+
+    if (scope === 'self') {
+      request.requestContext = { userId: user.id, permissions: new Set() };
+      return true;
+    }
+
+    if (scope === 'platform') {
+      if (!user.isPlatformUser) {
+        throw new ForbiddenException('Platform staff access required.');
+      }
+      const permissionSet = await this.loadPlatformPermissions(user.id);
+      if (permissionSet.size === 0) {
+        throw new ForbiddenException('No platform role assigned to this account.');
+      }
+      request.requestContext = { userId: user.id, platform: true, permissions: permissionSet };
+      return true;
+    }
+
+    // Tenant scope.
+    const tenantId = request.ccTenantClaim;
+    if (!tenantId) {
+      throw new ForbiddenException({
+        code: 'NO_ACTIVE_TENANT',
+        message: 'No church selected for this session.',
+      });
+    }
+
+    const verified = await runWithContext(this.db, { userId: user.id }, async (tx) => {
+      const membership = await tx
+        .select({ status: tenantMemberships.status, tenantStatus: tenants.status })
+        .from(tenantMemberships)
+        .innerJoin(tenants, eq(tenants.id, tenantMemberships.tenantId))
+        .where(
+          and(eq(tenantMemberships.userId, user.id), eq(tenantMemberships.tenantId, tenantId)),
+        )
+        .limit(1);
+      return membership[0] ?? null;
+    });
+
+    if (!verified || verified.status !== 'active' || verified.tenantStatus !== 'active') {
+      throw new ForbiddenException({
+        code: 'NO_ACTIVE_TENANT',
+        message: 'Your membership for this church is not active.',
+      });
+    }
+
+    const permissions = await this.loadTenantPermissions(user.id, tenantId);
+    request.requestContext = { userId: user.id, tenantId, permissions };
+    return true;
+  }
+
+  private async loadTenantPermissions(userId: string, tenantId: string): Promise<Set<string>> {
+    const rows = await runWithContext(this.db, { userId, tenantId }, async (tx) =>
+      tx
+        .selectDistinct({ key: permissionsTable.key })
+        .from(userRoles)
+        .innerJoin(rolePermissions, eq(rolePermissions.roleId, userRoles.roleId))
+        .innerJoin(permissionsTable, eq(permissionsTable.id, rolePermissions.permissionId))
+        .where(and(eq(userRoles.userId, userId), eq(userRoles.tenantId, tenantId))),
+    );
+    return new Set(rows.map((r) => r.key));
+  }
+
+  private async loadPlatformPermissions(userId: string): Promise<Set<string>> {
+    const rows = await runWithContext(this.db, { userId }, async (tx) =>
+      tx
+        .selectDistinct({ key: permissionsTable.key })
+        .from(userRoles)
+        .innerJoin(rolePermissions, eq(rolePermissions.roleId, userRoles.roleId))
+        .innerJoin(permissionsTable, eq(permissionsTable.id, rolePermissions.permissionId))
+        .where(and(eq(userRoles.userId, userId), isNull(userRoles.tenantId))),
+    );
+    return new Set(rows.map((r) => r.key));
+  }
+}

@@ -18,16 +18,23 @@
       "persistent": true
     },
     "db:up": {
-      "cache": false
+      "cache": false,
+      "dependsOn": ["^build"]
     },
     "db:down": {
       "cache": false
     },
     "migrate": {
-      "cache": false
+      "cache": false,
+      "dependsOn": ["^build"]
     },
     "seed": {
-      "cache": false
+      "cache": false,
+      "dependsOn": ["^build"]
+    },
+    "reset": {
+      "cache": false,
+      "dependsOn": ["^build"]
     }
   }
 }

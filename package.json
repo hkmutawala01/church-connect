@@ -16,14 +16,23 @@
     "dev:api": "pnpm --filter @church-connect/api dev",
     "dev:web": "pnpm --filter @church-connect/web dev",
     "dev:packages": "pnpm -r --parallel --filter './packages/*' run watch",
-    "db:up": "pnpm --filter @church-connect/database db:up",
-    "db:down": "pnpm --filter @church-connect/database db:down",
-    "db:migrate": "pnpm --filter @church-connect/database migrate",
-    "db:seed": "pnpm --filter @church-connect/database seed",
-    "db:reset": "pnpm --filter @church-connect/database reset"
+    "db:up": "turbo run db:up",
+    "db:down": "turbo run db:down",
+    "db:migrate": "turbo run migrate",
+    "db:seed": "turbo run seed",
+    "db:reset": "turbo run reset"
   },
   "devDependencies": {
     "turbo": "^2.3.3",
     "typescript": "^5.7.2"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "embedded-postgres",
+      "@embedded-postgres/linux-x64",
+      "@swc/core",
+      "esbuild",
+      "unrs-resolver"
+    ]
   }
 }

@@ -1,0 +1,38 @@
+{
+  "name": "@church-connect/api",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "nest start --watch",
+    "build": "nest build",
+    "start": "node dist/main.js",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@church-connect/api-client": "workspace:*",
+    "@church-connect/auth": "workspace:*",
+    "@church-connect/config": "workspace:*",
+    "@church-connect/database": "workspace:*",
+    "@church-connect/permissions": "workspace:*",
+    "@church-connect/types": "workspace:*",
+    "@church-connect/validation": "workspace:*",
+    "@nestjs/common": "^12.7.6",
+    "@nestjs/core": "^12.7.6",
+    "@nestjs/platform-express": "^12.7.6",
+    "@nestjs/swagger": "^12.2.0",
+    "cookie-parser": "^1.4.7",
+    "drizzle-orm": "^0.45.4",
+    "pino": "^10.4.0",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@nestjs/cli": "^12.1.0",
+    "@types/cookie-parser": "^1.4.9",
+    "@types/express": "^5.0.3",
+    "@types/node": "^26.6.12",
+    "typescript": "^5.9.3",
+    "@types/pg": "^8.15.0"
+  }
+}
