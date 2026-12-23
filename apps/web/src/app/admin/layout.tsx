@@ -30,6 +30,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
     { href: '/admin/groups', label: 'Small groups', icon: 'discipleship', permission: 'groups:read' },
     { href: '/admin/events', label: 'Events', icon: 'events', permission: 'events:read' },
     { href: '/admin/volunteers', label: 'Volunteers', icon: 'users', permission: 'volunteers:read' },
+    { href: '/admin/children', label: 'Children', icon: 'children', permission: 'children:read' },
     { href: '/admin/giving', label: 'Giving', icon: 'giving', permission: 'giving:read' },
     { href: '/admin/finance', label: 'Finance', icon: 'finance', permission: 'accounting:read' },
   ];

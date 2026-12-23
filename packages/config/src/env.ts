@@ -31,6 +31,7 @@ export function loadDevelopmentEnv(repoRoot: string): void {
     process.env.NODE_ENV ??= 'development';
     process.env.DATABASE_URL ??= DEV_DATABASE_URL;
     process.env.DATABASE_OWNER_URL ??= DEV_DATABASE_OWNER_URL;
+    process.env.ENCRYPTION_KEY ??= require('crypto').createHash('sha256').update('church-connect-development-encryption-key').digest('hex');
     process.env.JWT_SECRET ??= DEVELOPMENT_JWT_SECRET;
     process.env.DEMO_MODE ??= 'true';
     process.env.STORAGE_DIR ??= path.join(repoRoot, '.data', 'storage');

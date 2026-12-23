@@ -29,7 +29,8 @@ export function loadEnv(): void {
   process.env.DATABASE_URL ??= 'postgres://church_app:church_app@127.0.0.1:5160/church_connect';
   process.env.DATABASE_OWNER_URL ??=
     'postgres://postgres:postgres@127.0.0.1:5160/church_connect';
-  process.env.JWT_SECRET ??= 'dev-secret-dev-secret-dev-secret-32';
+  process.env.ENCRYPTION_KEY ??= require('crypto').createHash('sha256').update('church-connect-development-encryption-key').digest('hex');
+    process.env.JWT_SECRET ??= 'dev-secret-dev-secret-dev-secret-32';
   process.env.DEMO_MODE ??= 'true';
   process.env.STORAGE_DIR ??= path.join(REPO_ROOT, '.data', 'storage');
 }

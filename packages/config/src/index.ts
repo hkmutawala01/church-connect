@@ -22,6 +22,7 @@ const envSchema = z.object({
   DATABASE_OWNER_URL: z.string().min(1).optional(),
   API_PORT: z.coerce.number().int().positive().default(4000),
   JWT_SECRET: z.string().min(32),
+  ENCRYPTION_KEY: z.string().min(16).optional(),
   DEMO_MODE: booleanish,
   STORAGE_DIR: z.string().min(1).default('./.data/storage'),
 });
@@ -55,6 +56,9 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     }
     if (cfg.DEMO_MODE) {
       throw new Error('DEMO_MODE must be false in production.');
+    }
+    if (!cfg.ENCRYPTION_KEY) {
+      throw new Error('ENCRYPTION_KEY must be set in production (32-byte hex).');
     }
   }
   return config;

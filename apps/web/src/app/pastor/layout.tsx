@@ -4,10 +4,6 @@ import { PortalShell, type PortalNavItem } from '@/components/portal-shell';
 
 export const metadata = { title: 'Pastoral leadership' };
 
-const NAV: PortalNavItem[] = [
-  { href: '/pastor', label: 'Overview', icon: 'dashboard' },
-];
-
 export default async function PastorLayout({ children }: { children: React.ReactNode }) {
   const session = await getServerSession();
   if (!session) redirect('/login?next=/pastor');
@@ -19,6 +15,14 @@ export default async function PastorLayout({ children }: { children: React.React
     redirect('/login?denied=pastor');
   }
 
+  const allNav: (PortalNavItem & { permission: string })[] = [
+    { href: '/pastor', label: 'Overview', icon: 'dashboard', permission: '' },
+    { href: '/pastor/prayer', label: 'Prayer', icon: 'prayer', permission: 'prayer:read' },
+    { href: '/pastor/care', label: 'Pastoral care', icon: 'pastoral', permission: 'pastoral:read' },
+    { href: '/pastor/welfare', label: 'Welfare', icon: 'welfare', permission: 'welfare:read' },
+  ];
+  const nav = allNav.filter((item) => !item.permission || permissions.includes(item.permission));
+
   return (
     <PortalShell
       variant="pastor"
@@ -26,7 +30,7 @@ export default async function PastorLayout({ children }: { children: React.React
       tenantName={session.membership?.tenant.name ?? null}
       userName={session.user.name}
       userEmail={session.user.email}
-      nav={NAV}
+      nav={nav}
     >
       {children}
     </PortalShell>

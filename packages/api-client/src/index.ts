@@ -538,6 +538,158 @@ export function createApiClient(options: ApiClientOptions) {
         }),
     },
 
+    prayer: {
+      list: (query?: { status?: string; visibility?: string }) =>
+        request<{
+          items: {
+            id: string;
+            title: string;
+            content: string;
+            visibility: string;
+            isAnonymous: boolean;
+            status: string;
+            prayedForCount: number;
+            createdAt: string;
+            submitterFirstName: string | null;
+            submitterLastName: string | null;
+          }[];
+        }>('/prayer', { query }),
+      create: (body: Record<string, unknown>) => request<{ id: string }>('/prayer', { method: 'POST', body }),
+      update: (id: string, body: Record<string, unknown>) =>
+        request<{ id: string }>(`/prayer/${id}`, { method: 'PATCH', body }),
+    },
+
+    pastoral: {
+      cases: (status?: string) =>
+        request<{
+          items: {
+            id: string;
+            title: string;
+            category: string;
+            status: string;
+            summary: string | null;
+            openedAt: string;
+            closedAt: string | null;
+            memberFirstName: string;
+            memberLastName: string;
+            pastorFirstName: string | null;
+            pastorLastName: string | null;
+            noteCount: number;
+          }[];
+        }>('/pastoral/cases', { query: { status } }),
+      caseDetail: (id: string) =>
+        request<{
+          id: string;
+          title: string;
+          category: string;
+          status: string;
+          summary: string | null;
+          openedAt: string;
+          memberFirstName: string;
+          memberLastName: string;
+          notes: { id: string; createdAt: string; author: string; content: string }[];
+          visits: { id: string; visitType: string; scheduledAt: string; completedAt: string | null; notes: string | null }[];
+        }>(`/pastoral/cases/${id}`),
+      createCase: (body: Record<string, unknown>) =>
+        request<{ id: string }>('/pastoral/cases', { method: 'POST', body }),
+      updateCase: (id: string, body: Record<string, unknown>) =>
+        request<{ id: string }>(`/pastoral/cases/${id}`, { method: 'PATCH', body }),
+      addNote: (id: string, content: string) =>
+        request<{ id: string }>(`/pastoral/cases/${id}/notes`, { method: 'POST', body: { content } }),
+      visits: () =>
+        request<{
+          items: {
+            id: string;
+            visitType: string;
+            scheduledAt: string;
+            completedAt: string | null;
+            notes: string | null;
+            memberFirstName: string;
+            memberLastName: string;
+          }[];
+        }>('/pastoral/visits'),
+      scheduleVisit: (body: Record<string, unknown>) =>
+        request<{ id: string }>('/pastoral/visits', { method: 'POST', body }),
+      completeVisit: (id: string, notes?: string) =>
+        request<{ id: string }>(`/pastoral/visits/${id}/complete`, { method: 'PATCH', body: { notes } }),
+    },
+
+    welfare: {
+      list: (status?: string) =>
+        request<{
+          items: {
+            id: string;
+            caseType: string;
+            status: string;
+            description: string | null;
+            requestedAmount: string | null;
+            openedAt: string;
+            memberFirstName: string;
+            memberLastName: string;
+            needsLevel: string | null;
+            disbursedTotal: string;
+          }[];
+        }>('/welfare', { query: { status } }),
+      create: (body: Record<string, unknown>) => request<{ id: string }>('/welfare', { method: 'POST', body }),
+      assess: (id: string, body: Record<string, unknown>) =>
+        request<{ id: string }>(`/welfare/${id}/assessments`, { method: 'POST', body }),
+      disburse: (id: string, body: Record<string, unknown>) =>
+        request<{ id: string }>(`/welfare/${id}/disbursements`, { method: 'POST', body }),
+    },
+
+    childrenRegistry: {
+      list: () =>
+        request<{
+          items: {
+            id: string;
+            firstName: string;
+            lastName: string;
+            dateOfBirth: string | null;
+            notes: string | null;
+            classroomName: string | null;
+            guardianName: string | null;
+            mediaConsent: string | null;
+          }[];
+        }>('/children'),
+      detail: (id: string) => request<Record<string, unknown>>(`/children/${id}`),
+      create: (body: Record<string, unknown>) => request<{ id: string }>('/children', { method: 'POST', body }),
+      classrooms: () =>
+        request<{ items: { id: string; name: string; ageRange: string | null; capacity: number | null; enrolled: number }[] }>(
+          '/children/classrooms',
+        ),
+      checkins: () =>
+        request<{
+          items: {
+            id: string;
+            checkedInAt: string;
+            checkedOutAt: string | null;
+            releasedTo: string | null;
+            childFirstName: string;
+            childLastName: string;
+            classroomName: string | null;
+          }[];
+        }>('/children/checkins'),
+      checkin: (body: { childId: string; classroomId?: string }) =>
+        request<{ id: string }>('/children/checkins', { method: 'POST', body }),
+      checkout: (id: string, releasedTo: string) =>
+        request<{ id: string }>(`/children/checkins/${id}/checkout`, { method: 'PATCH', body: { releasedTo } }),
+      incidents: () =>
+        request<{
+          items: {
+            id: string;
+            severity: string;
+            status: string;
+            occurredAt: string | null;
+            createdAt: string;
+            child: string | null;
+            reporter: string | null;
+            description: string;
+          }[];
+        }>('/children/safeguarding/incidents'),
+      createIncident: (body: Record<string, unknown>) =>
+        request<{ id: string }>('/children/safeguarding/incidents', { method: 'POST', body }),
+    },
+
     dashboard: {
       summary: () =>
         request<{

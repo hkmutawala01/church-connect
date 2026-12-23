@@ -3,3 +3,4 @@ export * from './identity';
 export * from './people';
 export * from './operations';
 export * from './finance';
+export * from './care';

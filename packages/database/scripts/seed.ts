@@ -462,7 +462,19 @@ export async function runSeed(db: Db): Promise<SeedResult> {
     hkmTreasuryMemberId: treasuryMember?.id ?? null,
   });
 
-  // ── 10. Seed audit entry ──────────────────────────────────────────────────
+  // ── 10. Pastoral care data (prayer, encrypted cases, welfare, children)
+  const { seedCare } = await import('./seed-care');
+  const seniorPastorMember = hkmMemberRows.find((r) => r.email === 'seniorpastor@hkm.example');
+  const branchPastorMember = hkmMemberRows.find((r) => r.email === 'pastor@hkm.example');
+  await seedCare(db, {
+    hkmTenantId: hkm.id,
+    hkmMemberIds: hkmMemberRows.filter((r) => r.status === 'member').map((r) => r.id),
+    hkmPastorMemberIds: [seniorPastorMember?.id, branchPastorMember?.id].filter(
+      (id): id is string => Boolean(id),
+    ),
+  });
+
+  // ── 11. Seed audit entry ──────────────────────────────────────────────────
   await db.insert(auditLogs).values({
     tenantId: hkm.id,
     action: 'tenant.seeded',
