@@ -36,11 +36,11 @@ export interface PortalNavItem {
 
 const ICONS: Record<string, LucideIcon> = {
   dashboard: LayoutDashboard,
+  giving: Wallet,
+  finance: Receipt,
   members: Users,
   attendance: ClipboardList,
   events: CalendarDays,
-  giving: Wallet,
-  finance: Receipt,
   pastoral: HeartHandshake,
   prayer: MessageSquare,
   children: ShieldCheck,

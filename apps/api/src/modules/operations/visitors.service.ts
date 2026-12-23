@@ -29,9 +29,9 @@ export class VisitorsService {
           phone: members.phone,
           email: members.email,
           status: members.status,
-          lastVisit: sql<string | null>`(SELECT max(vr.visit_date)::text FROM visitor_records vr WHERE vr.member_id = ${members.id})`,
-          visitCount: sql<number>`(SELECT count(*)::int FROM visitor_records vr WHERE vr.member_id = ${members.id})`,
-          pendingFollowup: sql<number>`(SELECT count(*)::int FROM visitor_followups vf WHERE vf.visitor_member_id = ${members.id} AND vf.status = 'pending')`,
+          lastVisit: sql<string | null>`(SELECT max(vr.visit_date)::text FROM visitor_records vr WHERE vr.member_id = members.id)`,
+          visitCount: sql<number>`(SELECT count(*)::int FROM visitor_records vr WHERE vr.member_id = members.id)`,
+          pendingFollowup: sql<number>`(SELECT count(*)::int FROM visitor_followups vf WHERE vf.visitor_member_id = members.id AND vf.status = 'pending')`,
         })
         .from(members)
         .where(and(eq(members.tenantId, tenantId), eq(members.status, 'visitor')))

@@ -1,0 +1,343 @@
+import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { and, count, desc, eq, sql } from 'drizzle-orm';
+import {
+  type Db,
+  accounts,
+  bankAccounts,
+  bankTransactions,
+  expenses,
+  fiscalPeriods,
+  journalEntries,
+  journalLines,
+  members,
+  runAsTenant,
+} from '@church-connect/database';
+import { DB } from '../../common/tokens';
+import { toMinorUnits, fromMinorUnits, pageBounds } from '@church-connect/validation';
+
+/**
+ * Accounting: chart of accounts, the double-entry ledger, expenses and bank
+ * reconciliation. Posted entries are immutable — corrections are reversal
+ * entries, never edits. The database refuses unbalanced postings.
+ */
+@Injectable()
+export class AccountingService {
+  constructor(@Inject(DB) private readonly db: Db) {}
+
+  async listAccounts(tenantId: string, userId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const result = await tx.execute(sql`
+        SELECT a.id, a.code, a.name, a.type, a.is_active AS "isActive",
+               (SELECT coalesce(sum(jl.debit - jl.credit), 0)::numeric(14,2)
+                  FROM journal_lines jl
+                  JOIN journal_entries je ON je.id = jl.entry_id
+                 WHERE jl.account_id = a.id AND je.status = 'posted') AS balance
+          FROM accounts a
+         WHERE a.tenant_id = ${tenantId}
+         ORDER BY a.code
+      `);
+      return { items: result.rows };
+    }, userId);
+  }
+
+  async createAccount(tenantId: string, userId: string, input: { code: string; name: string; type: string; description?: string }) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [created] = await tx
+        .insert(accounts)
+        .values({ tenantId, ...input })
+        .returning();
+      return created;
+    }, userId);
+  }
+
+  /** Trial balance: total debits MUST equal total credits (verified live). */
+  async trialBalance(tenantId: string, userId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const result = await tx.execute<{
+        accountid: string;
+        code: string;
+        name: string;
+        type: string;
+        debit: string;
+        credit: string;
+      }>(sql`
+        SELECT a.id AS "accountId", a.code, a.name, a.type,
+               coalesce(sum(CASE WHEN je.status = 'posted' THEN jl.debit ELSE 0 END), 0)::numeric(14,2) AS debit,
+               coalesce(sum(CASE WHEN je.status = 'posted' THEN jl.credit ELSE 0 END), 0)::numeric(14,2) AS credit
+          FROM accounts a
+          LEFT JOIN journal_lines jl ON jl.account_id = a.id
+          LEFT JOIN journal_entries je ON je.id = jl.entry_id
+         WHERE a.tenant_id = ${tenantId}
+         GROUP BY a.id, a.code, a.name, a.type
+         ORDER BY a.code
+      `);
+      const rows = result.rows;
+      let totalDebitMinor = 0;
+      let totalCreditMinor = 0;
+      for (const row of rows) {
+        totalDebitMinor += toMinorUnits(row.debit);
+        totalCreditMinor += toMinorUnits(row.credit);
+      }
+      return {
+        accounts: rows,
+        totalDebit: fromMinorUnits(totalDebitMinor),
+        totalCredit: fromMinorUnits(totalCreditMinor),
+        balanced: totalDebitMinor === totalCreditMinor,
+      };
+    }, userId);
+  }
+
+  async listJournal(tenantId: string, userId: string, query: { page: number; pageSize: number }) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const { limit, offset } = pageBounds(query);
+      const rows = await tx
+        .select({
+          id: journalEntries.id,
+          entryDate: journalEntries.entryDate,
+          reference: journalEntries.reference,
+          description: journalEntries.description,
+          status: journalEntries.status,
+          reversedEntryId: journalEntries.reversedEntryId,
+          amount: sql<string>`(SELECT coalesce(sum(jl.debit), 0) FROM journal_lines jl WHERE jl.entry_id = journal_entries.id)`,
+        })
+        .from(journalEntries)
+        .where(eq(journalEntries.tenantId, tenantId))
+        .orderBy(desc(journalEntries.entryDate), desc(journalEntries.createdAt))
+        .limit(limit)
+        .offset(offset);
+      const [{ value: total }] = await tx
+        .select({ value: count() })
+        .from(journalEntries)
+        .where(eq(journalEntries.tenantId, tenantId));
+      return { items: rows, total: Number(total), page: query.page, pageSize: query.pageSize };
+    }, userId);
+  }
+
+  async journalDetail(tenantId: string, userId: string, entryId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [entry] = await tx
+        .select()
+        .from(journalEntries)
+        .where(and(eq(journalEntries.id, entryId), eq(journalEntries.tenantId, tenantId)))
+        .limit(1);
+      if (!entry) throw new NotFoundException('Journal entry not found.');
+      const lines = await tx
+        .select({
+          id: journalLines.id,
+          debit: journalLines.debit,
+          credit: journalLines.credit,
+          memo: journalLines.memo,
+          accountCode: accounts.code,
+          accountName: accounts.name,
+        })
+        .from(journalLines)
+        .innerJoin(accounts, eq(accounts.id, journalLines.accountId))
+        .where(eq(journalLines.entryId, entryId));
+      return { ...entry, lines };
+    }, userId);
+  }
+
+  /** Create a draft entry with lines (balanced or not — posting validates). */
+  async createJournalEntry(
+    tenantId: string,
+    userId: string,
+    input: { entryDate: string; description: string; reference?: string; lines: { accountId: string; debit: string; credit: string; memo?: string }[] },
+  ) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [entry] = await tx
+        .insert(journalEntries)
+        .values({ tenantId, entryDate: input.entryDate, description: input.description, reference: input.reference, status: 'draft' })
+        .returning();
+      await tx.insert(journalLines).values(
+        input.lines.map((line) => ({
+          tenantId,
+          entryId: entry.id,
+          accountId: line.accountId,
+          debit: fromMinorUnits(toMinorUnits(line.debit)),
+          credit: fromMinorUnits(toMinorUnits(line.credit)),
+          memo: line.memo,
+        })),
+      );
+      return entry;
+    }, userId);
+  }
+
+  /** Post a draft entry — refuses unbalanced entries before touching the DB. */
+  async postJournalEntry(tenantId: string, userId: string, entryId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const lines = await tx
+        .select({ debit: journalLines.debit, credit: journalLines.credit })
+        .from(journalLines)
+        .where(eq(journalLines.entryId, entryId));
+      const debit = lines.reduce((sum, l) => sum + toMinorUnits(l.debit), 0);
+      const credit = lines.reduce((sum, l) => sum + toMinorUnits(l.credit), 0);
+      if (debit !== credit || debit === 0) {
+        throw new BadRequestException({
+          code: 'UNBALANCED_ENTRY',
+          message: `Entry is not balanced: debits ${fromMinorUnits(debit)} vs credits ${fromMinorUnits(credit)}.`,
+        });
+      }
+      const [posted] = await tx
+        .update(journalEntries)
+        .set({ status: 'posted', postedAt: new Date() })
+        .where(and(eq(journalEntries.id, entryId), eq(journalEntries.status, 'draft')))
+        .returning();
+      if (!posted) throw new NotFoundException('Draft entry not found (posted entries are immutable).');
+      return posted;
+    }, userId);
+  }
+
+  /** Reverse a posted entry by posting its mirror image (append-only). */
+  async reverseJournalEntry(tenantId: string, userId: string, entryId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [entry] = await tx
+        .select()
+        .from(journalEntries)
+        .where(and(eq(journalEntries.id, entryId), eq(journalEntries.tenantId, tenantId)))
+        .limit(1);
+      if (!entry || entry.status !== 'posted') throw new NotFoundException('Posted entry not found.');
+      if (entry.reversedEntryId) throw new BadRequestException('Entry already reversed.');
+
+      const lines = await tx.select().from(journalLines).where(eq(journalLines.entryId, entryId));
+      const [reversal] = await tx
+        .insert(journalEntries)
+        .values({
+          tenantId,
+          fiscalPeriodId: entry.fiscalPeriodId,
+          entryDate: new Date().toISOString().slice(0, 10),
+          reference: 'REVERSAL',
+          description: `Reversal of: ${entry.description}`,
+          status: 'draft',
+        })
+        .returning();
+      await tx.insert(journalLines).values(
+        lines.map((line) => ({
+          tenantId,
+          entryId: reversal.id,
+          accountId: line.accountId,
+          debit: line.credit, // mirrored
+          credit: line.debit,
+          memo: line.memo,
+        })),
+      );
+      await tx.update(journalEntries).set({ status: 'posted', postedAt: new Date() }).where(eq(journalEntries.id, reversal.id));
+      await tx.update(journalEntries).set({ status: 'reversed', reversedEntryId: reversal.id }).where(eq(journalEntries.id, entryId));
+      return reversal;
+    }, userId);
+  }
+
+  // ── Expenses ─────────────────────────────────────────────────────────────
+
+  async listExpenses(tenantId: string, userId: string, query: { status?: string }) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const where = query.status
+        ? and(eq(expenses.tenantId, tenantId), eq(expenses.status, query.status))
+        : eq(expenses.tenantId, tenantId);
+      const rows = await tx
+        .select({
+          id: expenses.id,
+          title: expenses.title,
+          amount: expenses.amount,
+          category: expenses.category,
+          status: expenses.status,
+          submittedAt: expenses.submittedAt,
+          decidedAt: expenses.decidedAt,
+          requesterFirstName: members.firstName,
+          requesterLastName: members.lastName,
+        })
+        .from(expenses)
+        .leftJoin(members, eq(members.id, expenses.requestedByMemberId))
+        .where(where)
+        .orderBy(desc(expenses.submittedAt))
+        .limit(100);
+      return { items: rows };
+    }, userId);
+  }
+
+  async createExpense(tenantId: string, userId: string, input: { title: string; amount: string; category: string; notes?: string; requesterMemberId?: string }) {
+    const amount = fromMinorUnits(toMinorUnits(input.amount));
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [created] = await tx
+        .insert(expenses)
+        .values({ tenantId, ...input, amount, requestedByMemberId: input.requesterMemberId, status: 'submitted' })
+        .returning();
+      return created;
+    }, userId);
+  }
+
+  async decideExpense(tenantId: string, userId: string, expenseId: string, decision: 'approved' | 'rejected' | 'paid', decidedByMemberId?: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [updated] = await tx
+        .update(expenses)
+        .set({ status: decision, decidedAt: new Date(), decidedByMemberId: decidedByMemberId ?? null })
+        .where(and(eq(expenses.id, expenseId), eq(expenses.tenantId, tenantId), eq(expenses.status, 'submitted')))
+        .returning();
+      if (!updated) throw new NotFoundException('Submitted expense not found.');
+      return updated;
+    }, userId);
+  }
+
+  // ── Bank ─────────────────────────────────────────────────────────────────
+
+  async bankOverview(tenantId: string, userId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const accountRows = await tx
+        .select({
+          id: bankAccounts.id,
+          name: bankAccounts.name,
+          bankName: bankAccounts.bankName,
+          accountMask: bankAccounts.accountMask,
+          currency: bankAccounts.currency,
+          inflow: sql<string>`(SELECT coalesce(sum(bt.amount), 0) FROM bank_transactions bt WHERE bt.bank_account_id = ${bankAccounts.id} AND bt.direction = 'in')`,
+          outflow: sql<string>`(SELECT coalesce(sum(bt.amount), 0) FROM bank_transactions bt WHERE bt.bank_account_id = ${bankAccounts.id} AND bt.direction = 'out')`,
+        })
+        .from(bankAccounts)
+        .where(eq(bankAccounts.tenantId, tenantId));
+
+      const unreconciled = await tx
+        .select({ value: count() })
+        .from(bankTransactions)
+        .where(and(eq(bankTransactions.tenantId, tenantId), eq(bankTransactions.reconciled, false)));
+
+      const recentTransactions = await tx
+        .select()
+        .from(bankTransactions)
+        .where(eq(bankTransactions.tenantId, tenantId))
+        .orderBy(desc(bankTransactions.transactionDate))
+        .limit(20);
+
+      return {
+        accounts: accountRows,
+        unreconciledCount: Number(unreconciled[0]?.value ?? 0),
+        recentTransactions,
+      };
+    }, userId);
+  }
+
+  async addBankTransaction(
+    tenantId: string,
+    userId: string,
+    input: { bankAccountId: string; transactionDate: string; direction: string; amount: string; reference?: string },
+  ) {
+    const amount = fromMinorUnits(toMinorUnits(input.amount));
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [created] = await tx
+        .insert(bankTransactions)
+        .values({ tenantId, ...input, amount })
+        .returning();
+      return created;
+    }, userId);
+  }
+
+  async reconcileTransaction(tenantId: string, userId: string, transactionId: string, reconciled: boolean) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [updated] = await tx
+        .update(bankTransactions)
+        .set({ reconciled })
+        .where(and(eq(bankTransactions.id, transactionId), eq(bankTransactions.tenantId, tenantId)))
+        .returning();
+      if (!updated) throw new NotFoundException('Bank transaction not found.');
+      return updated;
+    }, userId);
+  }
+}

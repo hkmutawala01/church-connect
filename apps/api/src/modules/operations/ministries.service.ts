@@ -26,8 +26,8 @@ export class MinistriesService {
           description: ministries.description,
           category: ministries.category,
           isActive: ministries.isActive,
-          leaderName: sql<string | null>`(SELECT m.first_name || ' ' || m.last_name FROM members m WHERE m.id = ${ministries.leaderMemberId})`,
-          memberCount: sql<number>`(SELECT count(*)::int FROM ministry_members mm WHERE mm.ministry_id = ${ministries.id} AND mm.status = 'active')`,
+          leaderName: sql<string | null>`(SELECT m.first_name || ' ' || m.last_name FROM members m WHERE m.id = ministries.leader_member_id)`,
+          memberCount: sql<number>`(SELECT count(*)::int FROM ministry_members mm WHERE mm.ministry_id = ministries.id AND mm.status = 'active')`,
         })
         .from(ministries)
         .where(eq(ministries.tenantId, tenantId))
@@ -100,8 +100,8 @@ export class MinistriesService {
           meetingTime: smallGroups.meetingTime,
           location: smallGroups.location,
           isActive: smallGroups.isActive,
-          leaderName: sql<string | null>`(SELECT m.first_name || ' ' || m.last_name FROM members m WHERE m.id = ${smallGroups.leaderMemberId})`,
-          memberCount: sql<number>`(SELECT count(*)::int FROM group_members gm WHERE gm.group_id = ${smallGroups.id})`,
+          leaderName: sql<string | null>`(SELECT m.first_name || ' ' || m.last_name FROM members m WHERE m.id = small_groups.leader_member_id)`,
+          memberCount: sql<number>`(SELECT count(*)::int FROM group_members gm WHERE gm.group_id = small_groups.id)`,
         })
         .from(smallGroups)
         .where(eq(smallGroups.tenantId, tenantId))

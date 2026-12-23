@@ -16,6 +16,7 @@
     "@church-connect/permissions": "workspace:*",
     "@church-connect/types": "workspace:*",
     "@church-connect/ui": "workspace:*",
+    "@church-connect/validation": "workspace:*",
     "lucide-react": "^1.95.0",
     "next": "^16.5.3",
     "react": "^19.3.1",

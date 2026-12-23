@@ -379,6 +379,165 @@ export function createApiClient(options: ApiClientOptions) {
         request<{ id?: string }>('/volunteers', { method: 'POST', body }),
     },
 
+    giving: {
+      summary: () =>
+        request<{
+          monthTotal: string;
+          yearTotal: string;
+          donationCount: number;
+          openPledges: number;
+          byFund: { fundId: string; fundName: string; monthTotal: string; yearTotal: string }[];
+          recent: {
+            id: string;
+            amount: string;
+            channel: string;
+            donationDate: string;
+            donorFirstName: string | null;
+            donorLastName: string | null;
+            fundName: string;
+          }[];
+        }>('/giving/summary'),
+      funds: () =>
+        request<{
+          items: {
+            id: string;
+            name: string;
+            description: string | null;
+            isRestricted: boolean;
+            isActive: boolean;
+            accountCode: string | null;
+            total: string;
+          }[];
+        }>('/giving/funds'),
+      donations: (query?: { fundId?: string; from?: string; to?: string; page?: number; pageSize?: number }) =>
+        request<
+          PaginatedResult<{
+            id: string;
+            amount: string;
+            currency: string;
+            channel: string;
+            donationDate: string;
+            status: string;
+            donorFirstName: string | null;
+            donorLastName: string | null;
+            fundName: string;
+            receiptNumber: string | null;
+          }>
+        >('/giving/donations', { query }),
+      recordDonation: (body: Record<string, unknown>) =>
+        request<{ donation: { id: string }; receipt: { receiptNumber: string }; journalEntryId: string }>(
+          '/giving/donations',
+          { method: 'POST', body },
+        ),
+      pledges: () =>
+        request<{
+          items: {
+            id: string;
+            amount: string;
+            fulfilledAmount: string;
+            dueDate: string | null;
+            status: string;
+            memberFirstName: string;
+            memberLastName: string;
+            fundName: string;
+          }[];
+        }>('/giving/pledges'),
+      createPledge: (body: Record<string, unknown>) =>
+        request<{ id: string }>('/giving/pledges', { method: 'POST', body }),
+    },
+
+    accounting: {
+      accounts: () =>
+        request<{
+          items: {
+            id: string;
+            code: string;
+            name: string;
+            type: string;
+            isActive: boolean;
+            balance: string;
+          }[];
+        }>('/accounting/accounts'),
+      trialBalance: () =>
+        request<{
+          accounts: { accountId: string; code: string; name: string; type: string; debit: string; credit: string }[];
+          totalDebit: string;
+          totalCredit: string;
+          balanced: boolean;
+        }>('/accounting/trial-balance'),
+      journal: (page?: number) =>
+        request<
+          PaginatedResult<{
+            id: string;
+            entryDate: string;
+            reference: string | null;
+            description: string;
+            status: string;
+            reversedEntryId: string | null;
+            amount: string;
+          }>
+        >('/accounting/journal', { query: { page } }),
+      journalDetail: (id: string) =>
+        request<{
+          id: string;
+          entryDate: string;
+          reference: string | null;
+          description: string;
+          status: string;
+          lines: { id: string; debit: string; credit: string; memo: string | null; accountCode: string; accountName: string }[];
+        }>(`/accounting/journal/${id}`),
+      postEntry: (id: string) => request<{ id: string; status: string }>(`/accounting/journal/${id}/post`, { method: 'POST' }),
+      reverseEntry: (id: string) => request<{ id: string; status: string }>(`/accounting/journal/${id}/reverse`, { method: 'POST' }),
+      expenses: (status?: string) =>
+        request<{
+          items: {
+            id: string;
+            title: string;
+            amount: string;
+            category: string;
+            status: string;
+            submittedAt: string;
+            decidedAt: string | null;
+            requesterFirstName: string | null;
+            requesterLastName: string | null;
+          }[];
+        }>('/accounting/expenses', { query: { status } }),
+      createExpense: (body: Record<string, unknown>) =>
+        request<{ id: string }>('/accounting/expenses', { method: 'POST', body }),
+      decideExpense: (id: string, decision: 'approved' | 'rejected' | 'paid') =>
+        request<{ id: string; status: string }>(`/accounting/expenses/${id}/decision`, {
+          method: 'PATCH',
+          body: { decision },
+        }),
+      bank: () =>
+        request<{
+          accounts: {
+            id: string;
+            name: string;
+            bankName: string | null;
+            accountMask: string | null;
+            currency: string;
+            inflow: string;
+            outflow: string;
+          }[];
+          unreconciledCount: number;
+          recentTransactions: {
+            id: string;
+            bankAccountId: string;
+            transactionDate: string;
+            direction: string;
+            amount: string;
+            reference: string | null;
+            reconciled: boolean;
+          }[];
+        }>('/accounting/bank'),
+      reconcile: (id: string, reconciled: boolean) =>
+        request<{ id: string; reconciled: boolean }>(`/accounting/bank/transactions/${id}/reconcile`, {
+          method: 'PATCH',
+          body: { reconciled },
+        }),
+    },
+
     dashboard: {
       summary: () =>
         request<{

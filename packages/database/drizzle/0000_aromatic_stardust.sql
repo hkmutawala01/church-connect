@@ -438,6 +438,174 @@ CREATE TABLE "volunteers" (
 	CONSTRAINT "volunteers_id_tenant_uq" UNIQUE("id","tenant_id")
 );
 --> statement-breakpoint
+CREATE TABLE "accounts" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"code" text NOT NULL,
+	"name" text NOT NULL,
+	"type" text NOT NULL,
+	"description" text,
+	"is_active" boolean DEFAULT true NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "accounts_id_tenant_uq" UNIQUE("id","tenant_id")
+);
+--> statement-breakpoint
+CREATE TABLE "bank_accounts" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"name" text NOT NULL,
+	"bank_name" text,
+	"account_mask" text,
+	"currency" text DEFAULT 'KES' NOT NULL,
+	"is_active" boolean DEFAULT true NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "bank_accounts_id_tenant_uq" UNIQUE("id","tenant_id")
+);
+--> statement-breakpoint
+CREATE TABLE "bank_transactions" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"bank_account_id" uuid NOT NULL,
+	"transaction_date" date NOT NULL,
+	"direction" text NOT NULL,
+	"amount" numeric(14, 2) NOT NULL,
+	"reference" text,
+	"reconciled" boolean DEFAULT false NOT NULL,
+	"matched_donation_id" uuid,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "budgets" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"fiscal_period_id" uuid NOT NULL,
+	"account_id" uuid NOT NULL,
+	"ministry_id" uuid,
+	"planned_amount" numeric(14, 2) NOT NULL,
+	"notes" text
+);
+--> statement-breakpoint
+CREATE TABLE "donations" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"member_id" uuid,
+	"fund_id" uuid NOT NULL,
+	"amount" numeric(14, 2) NOT NULL,
+	"currency" text DEFAULT 'KES' NOT NULL,
+	"channel" text DEFAULT 'cash' NOT NULL,
+	"donation_date" date NOT NULL,
+	"status" text DEFAULT 'completed' NOT NULL,
+	"external_ref" text,
+	"notes" text,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "donations_id_tenant_uq" UNIQUE("id","tenant_id")
+);
+--> statement-breakpoint
+CREATE TABLE "expenses" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"requested_by_member_id" uuid,
+	"title" text NOT NULL,
+	"amount" numeric(14, 2) NOT NULL,
+	"category" text DEFAULT 'general' NOT NULL,
+	"status" text DEFAULT 'submitted' NOT NULL,
+	"decided_by_member_id" uuid,
+	"decided_at" timestamp with time zone,
+	"submitted_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"notes" text
+);
+--> statement-breakpoint
+CREATE TABLE "fiscal_periods" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"name" text NOT NULL,
+	"starts_at" date NOT NULL,
+	"ends_at" date NOT NULL,
+	"status" text DEFAULT 'open' NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "fiscal_periods_id_tenant_uq" UNIQUE("id","tenant_id")
+);
+--> statement-breakpoint
+CREATE TABLE "funds" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"name" text NOT NULL,
+	"description" text,
+	"account_id" uuid,
+	"is_restricted" boolean DEFAULT false NOT NULL,
+	"is_active" boolean DEFAULT true NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "funds_id_tenant_uq" UNIQUE("id","tenant_id")
+);
+--> statement-breakpoint
+CREATE TABLE "journal_entries" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"fiscal_period_id" uuid,
+	"entry_date" date NOT NULL,
+	"reference" text,
+	"description" text NOT NULL,
+	"status" text DEFAULT 'draft' NOT NULL,
+	"reversed_entry_id" uuid,
+	"posted_at" timestamp with time zone,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "journal_entries_id_tenant_uq" UNIQUE("id","tenant_id")
+);
+--> statement-breakpoint
+CREATE TABLE "journal_lines" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"entry_id" uuid NOT NULL,
+	"account_id" uuid NOT NULL,
+	"debit" numeric(14, 2) DEFAULT '0' NOT NULL,
+	"credit" numeric(14, 2) DEFAULT '0' NOT NULL,
+	"memo" text
+);
+--> statement-breakpoint
+CREATE TABLE "payment_callbacks" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"provider" text NOT NULL,
+	"external_ref" text NOT NULL,
+	"payload_hash" text NOT NULL,
+	"outcome" text DEFAULT 'processed' NOT NULL,
+	"received_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "payment_transactions" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"donation_id" uuid,
+	"provider" text NOT NULL,
+	"provider_ref" text NOT NULL,
+	"status" text DEFAULT 'initiated' NOT NULL,
+	"amount" numeric(14, 2) NOT NULL,
+	"currency" text DEFAULT 'KES' NOT NULL,
+	"payload" text,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "pledges" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"member_id" uuid NOT NULL,
+	"fund_id" uuid NOT NULL,
+	"amount" numeric(14, 2) NOT NULL,
+	"fulfilled_amount" numeric(14, 2) DEFAULT '0' NOT NULL,
+	"due_date" date,
+	"status" text DEFAULT 'open' NOT NULL,
+	"notes" text,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "receipts" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"donation_id" uuid NOT NULL,
+	"receipt_number" text NOT NULL,
+	"issued_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
 ALTER TABLE "audit_logs" ADD CONSTRAINT "audit_logs_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "tenant_branding" ADD CONSTRAINT "tenant_branding_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "tenant_domains" ADD CONSTRAINT "tenant_domains_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
@@ -512,6 +680,35 @@ ALTER TABLE "volunteer_shifts" ADD CONSTRAINT "volunteer_shifts_event_fk" FOREIG
 ALTER TABLE "volunteers" ADD CONSTRAINT "volunteers_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "volunteers" ADD CONSTRAINT "volunteers_member_fk" FOREIGN KEY ("member_id","tenant_id") REFERENCES "public"."members"("id","tenant_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "volunteers" ADD CONSTRAINT "volunteers_ministry_fk" FOREIGN KEY ("ministry_id","tenant_id") REFERENCES "public"."ministries"("id","tenant_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "accounts" ADD CONSTRAINT "accounts_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "bank_accounts" ADD CONSTRAINT "bank_accounts_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "bank_transactions" ADD CONSTRAINT "bank_transactions_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "bank_transactions" ADD CONSTRAINT "bank_transactions_account_fk" FOREIGN KEY ("bank_account_id","tenant_id") REFERENCES "public"."bank_accounts"("id","tenant_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "bank_transactions" ADD CONSTRAINT "bank_transactions_donation_fk" FOREIGN KEY ("matched_donation_id","tenant_id") REFERENCES "public"."donations"("id","tenant_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "budgets" ADD CONSTRAINT "budgets_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "budgets" ADD CONSTRAINT "budgets_period_fk" FOREIGN KEY ("fiscal_period_id","tenant_id") REFERENCES "public"."fiscal_periods"("id","tenant_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "budgets" ADD CONSTRAINT "budgets_account_fk" FOREIGN KEY ("account_id","tenant_id") REFERENCES "public"."accounts"("id","tenant_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "budgets" ADD CONSTRAINT "budgets_ministry_fk" FOREIGN KEY ("ministry_id","tenant_id") REFERENCES "public"."ministries"("id","tenant_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "donations" ADD CONSTRAINT "donations_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "donations" ADD CONSTRAINT "donations_member_fk" FOREIGN KEY ("member_id","tenant_id") REFERENCES "public"."members"("id","tenant_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "donations" ADD CONSTRAINT "donations_fund_fk" FOREIGN KEY ("fund_id","tenant_id") REFERENCES "public"."funds"("id","tenant_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "expenses" ADD CONSTRAINT "expenses_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "expenses" ADD CONSTRAINT "expenses_requester_fk" FOREIGN KEY ("requested_by_member_id","tenant_id") REFERENCES "public"."members"("id","tenant_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "fiscal_periods" ADD CONSTRAINT "fiscal_periods_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "funds" ADD CONSTRAINT "funds_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "journal_entries" ADD CONSTRAINT "journal_entries_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "journal_entries" ADD CONSTRAINT "journal_entries_period_fk" FOREIGN KEY ("fiscal_period_id","tenant_id") REFERENCES "public"."fiscal_periods"("id","tenant_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "journal_lines" ADD CONSTRAINT "journal_lines_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "journal_lines" ADD CONSTRAINT "journal_lines_entry_fk" FOREIGN KEY ("entry_id","tenant_id") REFERENCES "public"."journal_entries"("id","tenant_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "journal_lines" ADD CONSTRAINT "journal_lines_account_fk" FOREIGN KEY ("account_id","tenant_id") REFERENCES "public"."accounts"("id","tenant_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "payment_callbacks" ADD CONSTRAINT "payment_callbacks_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "payment_transactions" ADD CONSTRAINT "payment_transactions_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "payment_transactions" ADD CONSTRAINT "payment_transactions_donation_fk" FOREIGN KEY ("donation_id","tenant_id") REFERENCES "public"."donations"("id","tenant_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "pledges" ADD CONSTRAINT "pledges_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "pledges" ADD CONSTRAINT "pledges_member_fk" FOREIGN KEY ("member_id","tenant_id") REFERENCES "public"."members"("id","tenant_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "pledges" ADD CONSTRAINT "pledges_fund_fk" FOREIGN KEY ("fund_id","tenant_id") REFERENCES "public"."funds"("id","tenant_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "receipts" ADD CONSTRAINT "receipts_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "receipts" ADD CONSTRAINT "receipts_donation_fk" FOREIGN KEY ("donation_id","tenant_id") REFERENCES "public"."donations"("id","tenant_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 CREATE UNIQUE INDEX "audit_logs_tenant_created_idx" ON "audit_logs" USING btree ("tenant_id","created_at");--> statement-breakpoint
 CREATE UNIQUE INDEX "tenant_subscriptions_tenant_uq" ON "tenant_subscriptions" USING btree ("tenant_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "device_tokens_token_uq" ON "device_tokens" USING btree ("token");--> statement-breakpoint
@@ -552,4 +749,21 @@ CREATE INDEX "visitor_followups_status_idx" ON "visitor_followups" USING btree (
 CREATE INDEX "visitor_records_member_idx" ON "visitor_records" USING btree ("member_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "volunteer_assignments_uq" ON "volunteer_assignments" USING btree ("shift_id","volunteer_id");--> statement-breakpoint
 CREATE INDEX "volunteer_shifts_event_idx" ON "volunteer_shifts" USING btree ("event_id");--> statement-breakpoint
-CREATE UNIQUE INDEX "volunteers_member_uq" ON "volunteers" USING btree ("tenant_id","member_id");
+CREATE UNIQUE INDEX "volunteers_member_uq" ON "volunteers" USING btree ("tenant_id","member_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "accounts_tenant_code_uq" ON "accounts" USING btree ("tenant_id","code");--> statement-breakpoint
+CREATE UNIQUE INDEX "bank_accounts_tenant_name_uq" ON "bank_accounts" USING btree ("tenant_id","name");--> statement-breakpoint
+CREATE INDEX "bank_transactions_account_idx" ON "bank_transactions" USING btree ("bank_account_id","transaction_date");--> statement-breakpoint
+CREATE UNIQUE INDEX "budgets_uq" ON "budgets" USING btree ("fiscal_period_id","account_id","ministry_id");--> statement-breakpoint
+CREATE INDEX "donations_tenant_date_idx" ON "donations" USING btree ("tenant_id","donation_date");--> statement-breakpoint
+CREATE INDEX "donations_member_idx" ON "donations" USING btree ("member_id");--> statement-breakpoint
+CREATE INDEX "expenses_tenant_status_idx" ON "expenses" USING btree ("tenant_id","status");--> statement-breakpoint
+CREATE UNIQUE INDEX "fiscal_periods_tenant_name_uq" ON "fiscal_periods" USING btree ("tenant_id","name");--> statement-breakpoint
+CREATE UNIQUE INDEX "funds_tenant_name_uq" ON "funds" USING btree ("tenant_id","name");--> statement-breakpoint
+CREATE INDEX "journal_entries_tenant_date_idx" ON "journal_entries" USING btree ("tenant_id","entry_date");--> statement-breakpoint
+CREATE INDEX "journal_lines_entry_idx" ON "journal_lines" USING btree ("entry_id");--> statement-breakpoint
+CREATE INDEX "journal_lines_account_idx" ON "journal_lines" USING btree ("account_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "payment_callbacks_uq" ON "payment_callbacks" USING btree ("provider","external_ref","payload_hash");--> statement-breakpoint
+CREATE UNIQUE INDEX "payment_transactions_ref_uq" ON "payment_transactions" USING btree ("provider","provider_ref");--> statement-breakpoint
+CREATE INDEX "payment_transactions_tenant_idx" ON "payment_transactions" USING btree ("tenant_id");--> statement-breakpoint
+CREATE INDEX "pledges_tenant_idx" ON "pledges" USING btree ("tenant_id","status");--> statement-breakpoint
+CREATE UNIQUE INDEX "receipts_tenant_number_uq" ON "receipts" USING btree ("tenant_id","receipt_number");

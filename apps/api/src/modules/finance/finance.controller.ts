@@ -1,0 +1,206 @@
+import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { ApiTags } from '@nestjs/swagger';
+import {
+  accountCreateSchema,
+  bankTransactionCreateSchema,
+  donationCreateSchema,
+  donationListSchema,
+  expenseCreateSchema,
+  fundCreateSchema,
+  journalCreateSchema,
+  pledgeCreateSchema,
+} from '@church-connect/validation';
+import { CurrentContext, RequirePermissions } from '../../common/auth.decorators';
+import type { TenantRequestContext } from '../../common/auth.decorators';
+import { ZodValidationPipe } from '../../common/zod-validation.pipe';
+import { GivingService } from './giving.service';
+import { AccountingService } from './accounting.service';
+
+@ApiTags('giving')
+@Controller('giving')
+export class GivingController {
+  constructor(
+    private readonly givingService: GivingService,
+    private readonly accountingService: AccountingService,
+  ) {}
+
+  @Get('summary')
+  @RequirePermissions('giving:read')
+  async summary(@CurrentContext() ctx: TenantRequestContext) {
+    return this.givingService.summary(ctx.tenantId!, ctx.userId);
+  }
+
+  @Get('funds')
+  @RequirePermissions('giving:read')
+  async funds(@CurrentContext() ctx: TenantRequestContext) {
+    return this.givingService.listFunds(ctx.tenantId!, ctx.userId);
+  }
+
+  @Post('funds')
+  @RequirePermissions('giving:write')
+  async createFund(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Body(new ZodValidationPipe(fundCreateSchema)) body: Record<string, unknown>,
+  ) {
+    return this.givingService.createFund(ctx.tenantId!, ctx.userId, body as never);
+  }
+
+  @Get('donations')
+  @RequirePermissions('giving:read')
+  async donations(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Query(new ZodValidationPipe(donationListSchema)) query: Record<string, string>,
+  ) {
+    return this.givingService.listDonations(ctx.tenantId!, ctx.userId, {
+      fundId: query.fundId,
+      from: query.from,
+      to: query.to,
+      page: Number(query.page ?? 1),
+      pageSize: Number(query.pageSize ?? 25),
+    });
+  }
+
+  /** Records donation + payment + receipt + posted journal entry atomically. */
+  @Post('donations')
+  @RequirePermissions('giving:write')
+  async recordDonation(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Body(new ZodValidationPipe(donationCreateSchema)) body: Record<string, unknown>,
+  ) {
+    return this.givingService.recordDonation(ctx.tenantId!, ctx.userId, body as never);
+  }
+
+  @Get('pledges')
+  @RequirePermissions('giving:read')
+  async pledges(@CurrentContext() ctx: TenantRequestContext) {
+    return this.givingService.listPledges(ctx.tenantId!, ctx.userId);
+  }
+
+  @Post('pledges')
+  @RequirePermissions('giving:write')
+  async createPledge(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Body(new ZodValidationPipe(pledgeCreateSchema)) body: Record<string, unknown>,
+  ) {
+    return this.givingService.createPledge(ctx.tenantId!, ctx.userId, body as never);
+  }
+}
+
+@ApiTags('accounting')
+@Controller('accounting')
+export class AccountingController {
+  constructor(
+    private readonly accountingService: AccountingService,
+    private readonly givingService: GivingService,
+  ) {}
+
+  @Get('accounts')
+  @RequirePermissions('accounting:read')
+  async accounts(@CurrentContext() ctx: TenantRequestContext) {
+    return this.accountingService.listAccounts(ctx.tenantId!, ctx.userId);
+  }
+
+  @Post('accounts')
+  @RequirePermissions('accounting:write')
+  async createAccount(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Body(new ZodValidationPipe(accountCreateSchema)) body: Record<string, unknown>,
+  ) {
+    return this.accountingService.createAccount(ctx.tenantId!, ctx.userId, body as never);
+  }
+
+  @Get('trial-balance')
+  @RequirePermissions('accounting:read')
+  async trialBalance(@CurrentContext() ctx: TenantRequestContext) {
+    return this.accountingService.trialBalance(ctx.tenantId!, ctx.userId);
+  }
+
+  @Get('journal')
+  @RequirePermissions('accounting:read')
+  async journal(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Query('page') page?: string,
+  ) {
+    return this.accountingService.listJournal(ctx.tenantId!, ctx.userId, {
+      page: Number(page ?? 1),
+      pageSize: 20,
+    });
+  }
+
+  @Get('journal/:id')
+  @RequirePermissions('accounting:read')
+  async journalDetail(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
+    return this.accountingService.journalDetail(ctx.tenantId!, ctx.userId, id);
+  }
+
+  @Post('journal')
+  @RequirePermissions('accounting:write')
+  async createEntry(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Body(new ZodValidationPipe(journalCreateSchema)) body: Record<string, unknown>,
+  ) {
+    return this.accountingService.createJournalEntry(ctx.tenantId!, ctx.userId, body as never);
+  }
+
+  @Post('journal/:id/post')
+  @RequirePermissions('accounting:approve')
+  async postEntry(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
+    return this.accountingService.postJournalEntry(ctx.tenantId!, ctx.userId, id);
+  }
+
+  @Post('journal/:id/reverse')
+  @RequirePermissions('accounting:approve')
+  async reverseEntry(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
+    return this.accountingService.reverseJournalEntry(ctx.tenantId!, ctx.userId, id);
+  }
+
+  @Get('expenses')
+  @RequirePermissions('expenses:read')
+  async expenses(@CurrentContext() ctx: TenantRequestContext, @Query('status') status?: string) {
+    return this.accountingService.listExpenses(ctx.tenantId!, ctx.userId, { status });
+  }
+
+  @Post('expenses')
+  @RequirePermissions('expenses:write')
+  async createExpense(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Body(new ZodValidationPipe(expenseCreateSchema)) body: Record<string, unknown>,
+  ) {
+    return this.accountingService.createExpense(ctx.tenantId!, ctx.userId, body as never);
+  }
+
+  @Patch('expenses/:id/decision')
+  @RequirePermissions('expenses:approve')
+  async decideExpense(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id') id: string,
+    @Body() body: { decision: 'approved' | 'rejected' | 'paid' },
+  ) {
+    return this.accountingService.decideExpense(ctx.tenantId!, ctx.userId, id, body.decision);
+  }
+
+  @Get('bank')
+  @RequirePermissions('bank:read')
+  async bank(@CurrentContext() ctx: TenantRequestContext) {
+    return this.accountingService.bankOverview(ctx.tenantId!, ctx.userId);
+  }
+
+  @Post('bank/transactions')
+  @RequirePermissions('bank:write')
+  async addBankTransaction(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Body(new ZodValidationPipe(bankTransactionCreateSchema)) body: Record<string, unknown>,
+  ) {
+    return this.accountingService.addBankTransaction(ctx.tenantId!, ctx.userId, body as never);
+  }
+
+  @Patch('bank/transactions/:id/reconcile')
+  @RequirePermissions('bank:write')
+  async reconcile(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id') id: string,
+    @Body() body: { reconciled: boolean },
+  ) {
+    return this.accountingService.reconcileTransaction(ctx.tenantId!, ctx.userId, id, body.reconciled);
+  }
+}

@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Pool } from 'pg';
 import { eq, sql } from 'drizzle-orm';
 import { createDb, createPool, runAsPlatform, runAsPublic, runAsTenant, runWithContext } from '../src';
-import { branches, events, members, services, tenants, tenantMemberships } from '../src/schema';
+import { branches, donations, events, members, services, tenants, tenantMemberships } from '../src/schema';
 
 let appDb: ReturnType<typeof createDb>;
 let ownerDb: ReturnType<typeof createDb>;
@@ -74,6 +74,19 @@ describe('database-level tenant isolation (restricted role + RLS)', () => {
     );
     expect(hkmEvents.length).toBeGreaterThanOrEqual(5);
     expect(lwcEvents.length).toBe(2);
+  });
+
+  it('isolates giving records across tenants (finance domain)', async () => {
+    const hkmDonations = await runAsTenant(appDb, hkmTenantId, async (tx) =>
+      tx.select({ id: donations.id }).from(donations),
+    );
+    const lwcDonations = await runAsTenant(appDb, lwcTenantId, async (tx) =>
+      tx.select({ id: donations.id }).from(donations),
+    );
+    expect(hkmDonations.length).toBeGreaterThanOrEqual(100);
+    expect(lwcDonations.length).toBe(25);
+    const hkmIds = new Set(hkmDonations.map((d) => d.id));
+    expect(lwcDonations.some((d) => hkmIds.has(d.id))).toBe(false);
   });
 
   it('blocks cross-tenant INSERTs (RLS violation)', async () => {

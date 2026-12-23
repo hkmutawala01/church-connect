@@ -111,6 +111,9 @@ importers:
       '@church-connect/ui':
         specifier: workspace:*
         version: link:../../packages/ui
+      '@church-connect/validation':
+        specifier: workspace:*
+        version: link:../../packages/validation
       lucide-react:
         specifier: ^1.95.0
         version: 1.96.0(@types/react@19.3.4)(react@19.3.1)

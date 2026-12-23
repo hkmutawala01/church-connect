@@ -46,8 +46,8 @@ export class AttendanceService {
           status: attendanceSessions.status,
           serviceName: services.name,
           serviceId: services.id,
-          recordedCount: sql<number>`(SELECT count(*)::int FROM attendance_records ar WHERE ar.session_id = ${attendanceSessions.id})`,
-          headcountTotal: sql<number>`(SELECT coalesce(sum(ah.count), 0)::int FROM attendance_headcounts ah WHERE ah.session_id = ${attendanceSessions.id})`,
+          recordedCount: sql<number>`(SELECT count(*)::int FROM attendance_records ar WHERE ar.session_id = attendance_sessions.id)`,
+          headcountTotal: sql<number>`(SELECT coalesce(sum(ah.count), 0)::int FROM attendance_headcounts ah WHERE ah.session_id = attendance_sessions.id)`,
         })
         .from(attendanceSessions)
         .innerJoin(services, eq(services.id, attendanceSessions.serviceId))
@@ -181,8 +181,8 @@ export class AttendanceService {
         .select({
           serviceName: services.name,
           sessionDate: attendanceSessions.sessionDate,
-          recorded: sql<number>`(SELECT count(*)::int FROM attendance_records ar WHERE ar.session_id = ${attendanceSessions.id})`,
-          headcount: sql<number>`(SELECT coalesce(sum(ah.count), 0)::int FROM attendance_headcounts ah WHERE ah.session_id = ${attendanceSessions.id})`,
+          recorded: sql<number>`(SELECT count(*)::int FROM attendance_records ar WHERE ar.session_id = attendance_sessions.id)`,
+          headcount: sql<number>`(SELECT coalesce(sum(ah.count), 0)::int FROM attendance_headcounts ah WHERE ah.session_id = attendance_sessions.id)`,
         })
         .from(attendanceSessions)
         .innerJoin(services, eq(services.id, attendanceSessions.serviceId))

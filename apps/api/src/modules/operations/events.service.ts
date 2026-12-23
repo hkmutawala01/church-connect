@@ -39,7 +39,7 @@ export class EventsService {
           status: events.status,
           isPublic: events.isPublic,
           capacity: events.capacity,
-          registrationCount: sql<number>`(SELECT count(*)::int FROM event_registrations er WHERE er.event_id = ${events.id} AND er.status = 'registered')`,
+          registrationCount: sql<number>`(SELECT count(*)::int FROM event_registrations er WHERE er.event_id = events.id AND er.status = 'registered')`,
         })
         .from(events)
         .where(where)
