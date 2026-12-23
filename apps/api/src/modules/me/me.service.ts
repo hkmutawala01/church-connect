@@ -1,4 +1,4 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import {
   type Db,
@@ -21,6 +21,7 @@ import {
 } from '@church-connect/database';
 import { DB } from '../../common/tokens';
 import { GivingService } from '../finance/giving.service';
+import { MpesaService } from '../finance/mpesa.service';
 
 /**
  * Member self-service — the surface the mobile app uses. Every query runs
@@ -32,6 +33,7 @@ export class MeService {
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly giving: GivingService,
+    private readonly mpesa: MpesaService,
   ) {}
 
   /** Resolve the member record linked to the authenticated user. */
@@ -227,14 +229,29 @@ export class MeService {
     }, userId);
   }
 
-  /** Give as yourself: reuses the finance engine (receipt + ledger included). */
-  async give(tenantId: string, userId: string, input: { fundId: string; amount: string; channel?: string; notes?: string }) {
+  /**
+   * Give as yourself. Member-initiated mobile money goes through the M-Pesa
+   * STK lifecycle (pending → Safaricom callback → receipt + ledger) — the
+   * member app can never mark its own gift completed. Other channels are
+   * back-office-only: cash and bank gifts are recorded by finance staff who
+   * physically verified the money.
+   */
+  async give(
+    tenantId: string,
+    userId: string,
+    input: { fundId: string; amount: string; phone?: string; channel?: string; notes?: string },
+  ) {
     const memberId = await this.myMemberId(tenantId, userId);
-    return this.giving.recordDonation(tenantId, userId, {
+    if (input.channel && input.channel !== 'mobile_money') {
+      throw new BadRequestException(
+        'Members can give via M-Pesa. Cash and bank gifts are recorded by the church office after verification.',
+      );
+    }
+    return this.mpesa.initiate(tenantId, userId, {
       memberId,
       fundId: input.fundId,
       amount: input.amount,
-      channel: input.channel ?? 'mobile_money',
+      phone: input.phone ?? '',
       notes: input.notes,
     });
   }

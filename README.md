@@ -103,6 +103,8 @@ Everything runs locally with zero external services — the database is a real P
 | HKM church owner | owner@hkm_ministries.dev → see seed output | Demo!1234 | `/admin`, `/pastor` |
 | HKM administrator | admin@hkm.example | Demo!1234 | `/admin` |
 | HKM treasurer | treasurer@hkm.example | Demo!1234 | `/admin` (finance) |
+| HKM children's worker | children@hkm.example | Demo!1234 | `/admin` (children) |
+| HKM senior pastor | seniorpastor@hkm.example | Demo!1234 | `/pastor` |
 | HKM branch pastor | pastor@hkm.example | Demo!1234 | `/pastor` |
 | HKM member | member@hkm.example | Demo!1234 | mobile app |
 | Living Word Chapel owner | owner@livingword.example | Demo!1234 | `/admin` |

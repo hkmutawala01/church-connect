@@ -1,0 +1,127 @@
+/**
+ * Shared harness for the API integration suites: boots the REAL NestJS
+ * application (same module graph as production) against the migrated +
+ * seeded test database, and provides authenticated request helpers.
+ */
+import { Test } from '@nestjs/testing';
+import type { INestApplication } from '@nestjs/common';
+import request from 'supertest';
+import { Pool } from 'pg';
+import { inject } from 'vitest';
+import { AppModule } from '../src/app.module';
+
+export const DEMO_PASSWORD = 'Demo!1234';
+
+let ipCounter = 1;
+
+/**
+ * Boots the app the same way main.ts does for the parts that matter to the
+ * tests (trusted proxy for client IPs). Global prefix /v1 included.
+ */
+export async function bootApp(): Promise<INestApplication> {
+  // Guard: the app MUST run against the dedicated API test database the
+  // global setup created — never a development database.
+  const ctx = testContext();
+  process.env.DATABASE_URL = ctx.databaseUrl;
+
+  const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+  const app = moduleRef.createNestApplication();
+  app.setGlobalPrefix('v1');
+  const expressApp = app.getHttpAdapter().getInstance() as { set: (k: string, v: unknown) => void };
+  expressApp.set('trust proxy', 1);
+  await app.init();
+  return app;
+}
+
+export interface Session {
+  accessToken: string;
+  refreshToken: string;
+  userId: string;
+  tenantId?: string;
+}
+
+/** Login as a seeded demo account; optionally select a tenant context. */
+export async function loginAs(
+  app: INestApplication,
+  email: string,
+  tenantId?: string,
+): Promise<Session> {
+  // Unique client IP per login so the login rate limit (10/10min per IP)
+  // never trips for unrelated assertions — the limiter itself has a
+  // dedicated test with its own IP.
+  const ip = `10.10.${Math.floor(ipCounter / 250)}.${(ipCounter % 250) + 1}`;
+  ipCounter += 1;
+
+  const login = await request(app.getHttpServer())
+    .post('/v1/auth/login')
+    .set('X-Forwarded-For', ip)
+    .send({ email, password: DEMO_PASSWORD });
+
+  if (login.status !== 200) {
+    throw new Error(`loginAs(${email}) failed: ${login.status} ${JSON.stringify(login.body)}`);
+  }
+  const session: Session = {
+    accessToken: login.body.tokens.accessToken,
+    refreshToken: login.body.tokens.refreshToken,
+    userId: login.body.user.id,
+  };
+
+  if (tenantId) {
+    const selected = await request(app.getHttpServer())
+      .post('/v1/auth/select-tenant')
+      .set('Authorization', `Bearer ${session.accessToken}`)
+      .set('X-Forwarded-For', ip)
+      .send({ tenantId });
+    if (selected.status !== 200) {
+      throw new Error(`select-tenant(${email}) failed: ${selected.status} ${JSON.stringify(selected.body)}`);
+    }
+    session.accessToken = selected.body.tokens.accessToken;
+    session.tenantId = tenantId;
+  }
+  return session;
+}
+
+/** Convenience: request builder with bearer token. */
+export function authed(app: INestApplication, session: Session) {
+  return {
+    get: (url: string) =>
+      request(app.getHttpServer()).get(url).set('Authorization', `Bearer ${session.accessToken}`),
+    post: (url: string, body?: unknown) =>
+      request(app.getHttpServer())
+        .post(url)
+        .set('Authorization', `Bearer ${session.accessToken}`)
+        .send((body ?? {}) as object),
+    patch: (url: string, body?: unknown) =>
+      request(app.getHttpServer())
+        .patch(url)
+        .set('Authorization', `Bearer ${session.accessToken}`)
+        .send((body ?? {}) as object),
+  };
+}
+
+/** Owner-role pool for verifying what the DATABASE actually contains. */
+export function ownerPool(): Pool {
+  return new Pool({
+    connectionString: process.env.DATABASE_OWNER_URL!,
+    max: 2,
+  });
+}
+
+export interface TestContext {
+  hkm: string;
+  lwc: string;
+  databaseUrl: string;
+}
+
+/** Values provided by the global setup (see test/setup.ts). */
+export function testContext(): TestContext {
+  const ctx = inject<TestContext>('api-test-context');
+  if (!ctx) throw new Error('Test context missing — global setup did not run.');
+  return ctx;
+}
+
+/** Tenant ids for the two seeded churches. */
+export function testTenants(): { hkm: string; lwc: string } {
+  const ctx = testContext();
+  return { hkm: ctx.hkm, lwc: ctx.lwc };
+}

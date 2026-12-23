@@ -88,6 +88,7 @@ export const PERMISSION_DEFINITIONS: PermissionDefinition[] = [
   // ── Children & safeguarding (restricted access domain) ───────────────
   def('children', 'read', 'View children, guardians and classroom records'),
   def('children', 'write', 'Manage children records, classrooms and check-in'),
+  def('children', 'override', 'Release a child without a verified authorized pickup (emergency only; always audit-logged)'),
   def('safeguarding', 'read', 'View safeguarding incident records'),
   def('safeguarding', 'write', 'Record and manage safeguarding incidents'),
 

@@ -5,8 +5,6 @@ import {
   accounts,
   donations,
   funds,
-  journalEntries,
-  journalLines,
   members,
   paymentTransactions,
   pledges,
@@ -16,21 +14,18 @@ import {
 import { DB } from '../../common/tokens';
 import { toMinorUnits, fromMinorUnits, pageBounds } from '@church-connect/validation';
 import { generateOpaqueToken } from '@church-connect/auth';
-
-/** Channel → debit account code (where the money lands). */
-const CHANNEL_ACCOUNT: Record<string, string> = {
-  cash: '1000',
-  mobile_money: '1010',
-  bank: '1020',
-  other: '1000',
-};
+import { completeDonationLedger } from './donation-ledger';
 
 /**
  * Giving: funds, donations, receipts, pledges.
  *
- * Recording a donation is a single transaction that creates the donation,
- * a simulated provider payment record, a sequentially numbered receipt and
- * a BALANCED posted journal entry — the ledger and giving never disagree.
+ * `recordDonation` is the BACK-OFFICE path: a finance officer records a
+ * gift whose money is already in hand (counted cash, bank slip, an M-Pesa
+ * message the office verified). It completes immediately with provider
+ * 'manual' — the staff member is the evidence. Member-initiated M-Pesa
+ * giving goes through MpesaService instead: pending until Safaricom's
+ * callback confirms, then the SAME ledger helper posts the receipt and
+ * journal entry.
  */
 @Injectable()
 export class GivingService {
@@ -107,9 +102,11 @@ export class GivingService {
   }
 
   /**
-   * Record a donation end-to-end: donation + simulated payment + receipt +
-   * balanced posted journal entry, all in ONE transaction. If any step
-   * fails, nothing is written.
+   * Back-office donation entry (money already received and verified by
+   * staff): donation + manual payment record + receipt + balanced posted
+   * journal entry, all in ONE transaction. If any step fails, nothing is
+   * written. For member-initiated M-Pesa gifts use MpesaService.initiate —
+   * those stay pending until Safaricom confirms.
    */
   async recordDonation(
     tenantId: string,
@@ -128,15 +125,7 @@ export class GivingService {
         .limit(1);
       if (!fund || !fund.accountId) throw new NotFoundException('Fund not found or not linked to an income account.');
 
-      // Debit account follows the channel (cash / mobile money / bank).
-      const [debitAccount] = await tx
-        .select({ id: accounts.id })
-        .from(accounts)
-        .where(and(eq(accounts.tenantId, tenantId), eq(accounts.code, CHANNEL_ACCOUNT[input.channel] ?? '1000')))
-        .limit(1);
-      if (!debitAccount) throw new NotFoundException('Cash/bank account missing from the chart of accounts.');
-
-      // 1. Donation
+      // 1. Donation (completed — evidence is the recording staff member).
       const [donation] = await tx
         .insert(donations)
         .values({
@@ -151,44 +140,30 @@ export class GivingService {
         })
         .returning();
 
-      // 2. Simulated provider transaction (unique reference).
+      // 2. Manual payment record (unique reference) attributing the entry.
       await tx.insert(paymentTransactions).values({
         tenantId,
         donationId: donation.id,
-        provider: 'simulated',
-        providerRef: `SIM-${generateOpaqueToken(12)}`,
+        provider: 'manual',
+        providerRef: `MAN-${generateOpaqueToken(12)}`,
         status: 'completed',
         amount,
-        payload: JSON.stringify({ simulated: true, channel: input.channel }),
+        payload: JSON.stringify({ recordedBy: userId, channel: input.channel }),
       });
 
-      // 3. Sequential receipt number.
-      const [{ value: receiptCount }] = await tx
-        .select({ value: count() })
-        .from(receipts)
-        .where(eq(receipts.tenantId, tenantId));
-      const [receipt] = await tx
-        .insert(receipts)
-        .values({
-          tenantId,
-          donationId: donation.id,
-          receiptNumber: `RCT-${new Date().getFullYear()}-${String(Number(receiptCount) + 1).padStart(5, '0')}`,
-        })
-        .returning();
+      // 3. Receipt + balanced posted journal entry (shared with M-Pesa path).
+      const ledger = await completeDonationLedger(tx, {
+        tenantId,
+        donationId: donation.id,
+        fundId: fund.id,
+        fundName: fund.name,
+        fundAccountId: fund.accountId,
+        amount,
+        channel: input.channel,
+        donationDate,
+      });
 
-      // 4. Balanced journal entry (draft → lines → post; the DB trigger
-      //    verifies balance at commit).
-      const [entry] = await tx
-        .insert(journalEntries)
-        .values({ tenantId, entryDate: donationDate, reference: 'GIVING', description: `Giving — ${fund.name}`, status: 'draft' })
-        .returning();
-      await tx.insert(journalLines).values([
-        { tenantId, entryId: entry.id, accountId: debitAccount.id, debit: amount, credit: '0.00', memo: `${input.channel.replace('_', ' ')} giving` },
-        { tenantId, entryId: entry.id, accountId: fund.accountId, debit: '0.00', credit: amount, memo: fund.name },
-      ]);
-      await tx.update(journalEntries).set({ status: 'posted', postedAt: new Date() }).where(eq(journalEntries.id, entry.id));
-
-      return { donation, receipt, journalEntryId: entry.id };
+      return { donation, receipt: { id: ledger.receiptId, receiptNumber: ledger.receiptNumber }, journalEntryId: ledger.journalEntryId };
     }, userId);
   }
 

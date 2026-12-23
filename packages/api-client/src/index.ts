@@ -892,11 +892,35 @@ export function createApiClient(options: ApiClientOptions) {
           }[];
           yearTotal: string;
         }>('/me/giving'),
-      give: (body: { fundId: string; amount: string; channel?: string; notes?: string }) =>
-        request<{ donation: { id: string }; receipt: { receiptNumber: string }; journalEntryId: string }>('/me/giving', {
+      /**
+       * Give via M-Pesa (STK push). Returns a PENDING payment — the gift is
+       * only completed (receipted + posted to the ledger) when Safaricom's
+       * callback confirms. Poll `paymentStatus` until terminal.
+       */
+      give: (body: { fundId: string; amount: string; phone: string; notes?: string }) =>
+        request<{
+          donationId: string;
+          paymentId: string;
+          providerRef: string;
+          status: 'initiated';
+          mode: 'live' | 'simulated';
+          customerMessage: string;
+        }>('/me/giving', {
           method: 'POST',
           body,
         }),
+      paymentStatus: (paymentId: string) =>
+        request<{
+          paymentId: string;
+          providerRef: string;
+          status: 'initiated' | 'completed' | 'failed';
+          amount: string;
+          currency: string;
+          createdAt: string;
+          donationId: string;
+          donationStatus: string;
+          fundName: string;
+        }>(`/me/giving/payments/${paymentId}`),
       community: () =>
         request<{
           groups: { id: string; name: string; meetingDay: number | null; meetingTime: string | null; location: string | null }[];

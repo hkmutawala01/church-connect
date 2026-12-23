@@ -309,6 +309,7 @@ export async function runSeed(db: Db): Promise<SeedResult> {
     { email: 'seniorpastor@hkm.example', firstName: 'Mary', lastName: 'Achieng', tenantId: hkm.id, roleKey: 'senior_pastor', branchId: hkmMain.id },
     { email: 'admin@hkm.example', firstName: 'Grace', lastName: 'Wanjiru', tenantId: hkm.id, roleKey: 'church_administrator', branchId: hkmMain.id },
     { email: 'treasurer@hkm.example', firstName: 'Peter', lastName: 'Kamau', tenantId: hkm.id, roleKey: 'treasurer', branchId: hkmMain.id },
+    { email: 'children@hkm.example', firstName: 'Lucy', lastName: 'Wambui', tenantId: hkm.id, roleKey: 'children_ministry_worker', branchId: hkmMain.id },
     { email: 'pastor@hkm.example', firstName: 'Samuel', lastName: 'Otieno', tenantId: hkm.id, roleKey: 'branch_pastor', branchId: hkmRuai.id },
     { email: 'member@hkm.example', firstName: 'Faith', lastName: 'Njeri', tenantId: hkm.id, roleKey: 'member', branchId: hkmMain.id },
     { email: 'owner@livingword.example', firstName: 'Joseph', lastName: 'Kimani', tenantId: lwc.id, roleKey: 'church_owner', branchId: lwcMain.id },

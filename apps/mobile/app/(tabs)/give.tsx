@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, StyleSheet, Text, View } from 'react-native';
 import { useAuth } from '../../src/lib/auth';
 import { AppCard, Badge, EmptyState, ErrorBanner, Field, PrimaryButton, Screen, SectionTitle } from '../../src/components/ui';
@@ -19,19 +19,33 @@ interface GivingData {
   yearTotal: string;
 }
 
+type FlowState =
+  | { phase: 'idle' }
+  | { phase: 'waiting'; paymentId: string; mode: 'live' | 'simulated' }
+  | { phase: 'done'; receiptNumber: string | null }
+  | { phase: 'failed'; reason: string };
+
+const POLL_INTERVAL_MS = 3000;
+const POLL_TIMEOUT_MS = 120_000;
+
 /**
- * Screens 24–25 — Giving: choose a fund, give via mobile money, and review
- * personal receipts. Payments are confirmed server-side by the finance
- * engine; the app never handles payment credentials.
+ * Screens 24–25 — Giving: choose a fund, give via M-Pesa STK push, watch the
+ * payment confirm, and review personal receipts.
+ *
+ * The gift starts PENDING on the server and is only completed — receipt
+ * issued, ledger entry posted — when the payment provider confirms. The app
+ * polls the payment status and never trusts its own assumption of success.
  */
 export default function Give() {
-  const { api, session } = useAuth();
+  const { api } = useAuth();
   const [data, setData] = useState<GivingData | null>(null);
   const [fundId, setFundId] = useState<string>('');
   const [amount, setAmount] = useState('');
+  const [phone, setPhone] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [lastReceipt, setLastReceipt] = useState('');
+  const [flow, setFlow] = useState<FlowState>({ phase: 'idle' });
+  const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -48,23 +62,63 @@ export default function Give() {
     void load();
   }, [load]);
 
+  // Stop any pending poll when the screen unmounts.
+  useEffect(() => {
+    return () => {
+      if (pollTimer.current) clearTimeout(pollTimer.current);
+    };
+  }, []);
+
+  function poll(paymentId: string, deadline: number) {
+    pollTimer.current = setTimeout(async () => {
+      try {
+        const status = await api.me.paymentStatus(paymentId);
+        if (status.status === 'completed') {
+          setFlow({ phase: 'done', receiptNumber: null });
+          setAmount('');
+          await load();
+          return;
+        }
+        if (status.status === 'failed') {
+          setFlow({ phase: 'failed', reason: 'The M-Pesa payment was not completed. No money was moved.' });
+          return;
+        }
+        if (Date.now() > deadline) {
+          setFlow({
+            phase: 'failed',
+            reason: 'Confirmation is taking longer than usual. If you completed the prompt, your gift will appear in history shortly.',
+          });
+          return;
+        }
+        poll(paymentId, deadline);
+      } catch {
+        if (Date.now() > deadline) {
+          setFlow({ phase: 'failed', reason: 'Could not reach the server to confirm the payment.' });
+          return;
+        }
+        poll(paymentId, deadline);
+      }
+    }, POLL_INTERVAL_MS);
+  }
+
   async function give() {
     setBusy(true);
     setError('');
-    setLastReceipt('');
+    setFlow({ phase: 'idle' });
     try {
-      const result = await api.me.give({ fundId, amount, channel: 'mobile_money' });
-      setLastReceipt(result.receipt.receiptNumber);
-      setAmount('');
-      await load();
+      const result = await api.me.give({ fundId, amount, phone });
+      setFlow({ phase: 'waiting', paymentId: result.paymentId, mode: result.mode });
+      poll(result.paymentId, Date.now() + POLL_TIMEOUT_MS);
     } catch (err) {
-      Alert.alert('Giving failed', err instanceof Error ? err.message : 'Please try again.');
+      Alert.alert('Could not start the payment', err instanceof Error ? err.message : 'Please try again.');
+      setFlow({ phase: 'idle' });
     } finally {
       setBusy(false);
     }
   }
 
-  const currency = session ? 'KES' : 'KES';
+  const currency = 'KES';
+  const waiting = flow.phase === 'waiting';
 
   return (
     <Screen>
@@ -74,7 +128,7 @@ export default function Give() {
           {currency} {data?.yearTotal ?? '0.00'}
         </Text>
         <Text style={typography.small}>
-          Every gift is receipted and recorded in the church ledger. Statements are available on request.
+          Every confirmed gift is receipted and recorded in the church ledger. Statements are available on request.
         </Text>
       </AppCard>
 
@@ -101,16 +155,34 @@ export default function Give() {
             placeholder="e.g. 500"
             keyboardType="numeric"
           />
+          <Field
+            label="M-Pesa phone number"
+            value={phone}
+            onChangeText={setPhone}
+            placeholder="e.g. 0712 345 678"
+            keyboardType="phone-pad"
+          />
           <PrimaryButton
-            title="Give via M-Pesa"
+            title={waiting ? 'Waiting for M-Pesa confirmation…' : 'Give via M-Pesa'}
             onPress={give}
-            busy={busy}
-            disabled={!fundId || !/^\d+(\.\d{1,2})?$/.test(amount) || Number(amount) <= 0}
+            busy={busy || waiting}
+            disabled={
+              waiting ||
+              !fundId ||
+              phone.replace(/\D+/g, '').length < 10 ||
+              !/^\d+(\.\d{1,2})?$/.test(amount) ||
+              Number(amount) <= 0
+            }
           />
           <Text style={typography.small}>
-            You will receive an M-Pesa prompt on your registered phone number. (Development build uses the simulated payment provider.)
+            You will receive an M-Pesa prompt on your phone. Enter your PIN to confirm — your gift is recorded once the
+            payment is confirmed, never before.
           </Text>
-          {lastReceipt ? <Badge text={`Receipt ${lastReceipt} issued`} tone="success" /> : null}
+          {flow.phase === 'waiting' && flow.mode === 'simulated' ? (
+            <Badge text="Simulated provider (no live M-Pesa credentials configured)" tone="accent" />
+          ) : null}
+          {flow.phase === 'done' ? <Badge text="Gift confirmed — receipt issued" tone="success" /> : null}
+          {flow.phase === 'failed' ? <Badge text={flow.reason} tone="warning" /> : null}
         </AppCard>
       ) : (
         <EmptyState text="Giving funds are not configured yet." />
@@ -125,6 +197,7 @@ export default function Give() {
                 <Text style={styles.donationFund}>{donation.fundName ?? 'Giving'}</Text>
                 <Text style={typography.small}>
                   {donation.donationDate} · {donation.channel.replace('_', ' ')}
+                  {donation.status !== 'completed' ? ` · ${donation.status}` : ''}
                   {donation.receiptNumber ? ` · ${donation.receiptNumber}` : ''}
                 </Text>
               </View>

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { Request } from 'express';
 import { Public } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
-import { clientIpOf, consumeRateLimit } from '../../common/rate-limit';
+import { clientIpOf, RateLimitService } from '../../common/rate-limit.service';
 import { PublicTenantService } from './public-tenant.service';
 import { PublicIntakeService } from './public-intake.service';
 
@@ -27,6 +27,7 @@ export class PublicController {
   constructor(
     private readonly tenantService: PublicTenantService,
     private readonly intakeService: PublicIntakeService,
+    private readonly rateLimit: RateLimitService,
   ) {}
 
   /** Church directory for the mobile app's church-selection screen. */
@@ -77,7 +78,7 @@ export class PublicController {
     @Body(new ZodValidationPipe(visitorRegistrationSchema)) body: Record<string, unknown>,
     @Req() req: Request,
   ) {
-    const limit = consumeRateLimit({
+    const limit = await this.rateLimit.consume({
       key: `public-intake:visitor:${clientIpOf(req)}`,
       limit: 5,
       windowMs: 10 * 60 * 1000,
@@ -100,7 +101,7 @@ export class PublicController {
     @Body(new ZodValidationPipe(prayerRequestSchema)) body: Record<string, unknown>,
     @Req() req: Request,
   ) {
-    const limit = consumeRateLimit({
+    const limit = await this.rateLimit.consume({
       key: `public-intake:prayer:${clientIpOf(req)}`,
       limit: 5,
       windowMs: 10 * 60 * 1000,

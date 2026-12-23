@@ -87,21 +87,27 @@ export async function seedOperations(db: Db, input: OperationsSeedInput): Promis
   // ── Families (HKM): group the generated members into households ──────────
   const memberPool = hkmMembers.filter((m) => m.status === 'member');
   const familyCount = 10;
+  const usedFamilyNames = new Set<string>();
+  const familyValues: { tenantId: string; familyName: string }[] = [];
+  for (let i = 0; familyValues.length < familyCount && i * 2 < memberPool.length; i += 1) {
+    const head = memberPool[i * 2];
+    let name = `${head.lastName} Family`;
+    if (usedFamilyNames.has(name)) name = `${head.lastName}–${memberPool[i * 2 + 1]?.lastName ?? i} Family`;
+    if (usedFamilyNames.has(name)) continue; // cannot happen twice, but stay safe
+    usedFamilyNames.add(name);
+    familyValues.push({ tenantId: hkmTenantId, familyName: name });
+  }
   const familyRows = await db
     .insert(families)
-    .values(
-      Array.from({ length: familyCount }, (_, i) => {
-        const head = memberPool[i * 2];
-        return { tenantId: hkmTenantId, familyName: `${head.lastName} Family` };
-      }),
-    )
+    .values(familyValues)
     .returning({ id: families.id });
+  const familiesCreated = familyRows.length;
 
   const familyMemberValues: (typeof familyMembers.$inferInsert)[] = [];
-  for (let i = 0; i < familyCount; i++) {
+  for (let i = 0; i < familiesCreated; i++) {
     const head = memberPool[i * 2];
     const spouse = memberPool[i * 2 + 1];
-    const child = memberPool[familyCount * 2 + i];
+    const child = memberPool[familiesCreated * 2 + i];
     familyMemberValues.push(
       { tenantId: hkmTenantId, familyId: familyRows[i].id, memberId: head.id, relationship: 'head', isPrimary: true },
       { tenantId: hkmTenantId, familyId: familyRows[i].id, memberId: spouse.id, relationship: 'spouse' },

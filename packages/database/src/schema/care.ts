@@ -252,6 +252,7 @@ export const authorizedPickups = pgTable(
     verifiedAt: timestamp('verified_at', { withTimezone: true }),
   },
   (t) => [
+    unique('authorized_pickups_id_tenant_uq').on(t.id, t.tenantId),
     foreignKey({ columns: [t.childId, t.tenantId], foreignColumns: [children.id, children.tenantId], name: 'authorized_pickups_child_fk' }),
     foreignKey({ columns: [t.pickupMemberId, t.tenantId], foreignColumns: [members.id, members.tenantId], name: 'authorized_pickups_member_fk' }),
   ],
@@ -310,12 +311,19 @@ export const childCheckins = pgTable(
     checkedOutAt: timestamp('checked_out_at', { withTimezone: true }),
     /** Verified guardian/authorized person name at pickup. */
     releasedTo: text('released_to'),
+    /** Staff user who performed the release (audit: who opened the door). */
+    releasedByUserId: uuid('released_by_user_id'),
+    /** authorized_pickup | guardian | override | null (still checked in). */
+    releaseVerification: text('release_verification'),
+    /** Matched authorized_pickups row when verification = authorized_pickup. */
+    authorizedPickupId: uuid('authorized_pickup_id'),
   },
   (t) => [
     index('child_checkins_date_idx').on(t.tenantId, t.checkinDate),
     foreignKey({ columns: [t.childId, t.tenantId], foreignColumns: [children.id, children.tenantId], name: 'child_checkins_child_fk' }),
     foreignKey({ columns: [t.classroomId, t.tenantId], foreignColumns: [classrooms.id, classrooms.tenantId], name: 'child_checkins_classroom_fk' }),
     foreignKey({ columns: [t.sessionId, t.tenantId], foreignColumns: [attendanceSessions.id, attendanceSessions.tenantId], name: 'child_checkins_session_fk' }),
+    foreignKey({ columns: [t.authorizedPickupId, t.tenantId], foreignColumns: [authorizedPickups.id, authorizedPickups.tenantId], name: 'child_checkins_pickup_fk' }),
   ],
 );
 

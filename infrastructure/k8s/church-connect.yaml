@@ -26,6 +26,14 @@ stringData:
   DATABASE_OWNER_URL: "CHANGE_ME"
   JWT_SECRET: "CHANGE_ME"
   ENCRYPTION_KEY: "CHANGE_ME"
+  # Live Safaricom M-Pesa Daraja credentials (leave unset to run in
+  # simulated payment mode). See docs/production/KENYA-READINESS.md.
+  MPESA_CONSUMER_KEY: ""
+  MPESA_CONSUMER_SECRET: ""
+  MPESA_SHORTCODE: ""
+  MPESA_PASSKEY: ""
+  MPESA_INITIATOR_NAME: ""
+  MPESA_SECURITY_CREDENTIAL: ""
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -36,6 +44,12 @@ data:
   NODE_ENV: "production"
   API_PORT: "4000"
   DEMO_MODE: "false"
+  # Credentialed CORS allowlist — list every tenant web domain + the member
+  # app's API domain. Comma-separated, no trailing slash.
+  CORS_ALLOWED_ORIGINS: "https://app.churchconnect.example"
+  # Public base URL Safaricom calls back into after an STK push.
+  MPESA_ENV: "production"
+  MPESA_CALLBACK_BASE_URL: "https://api.churchconnect.example"
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -55,7 +69,10 @@ spec:
         runAsUser: 1000
       containers:
         - name: api
-          image: ghcr.io/hkmutawala01/church-connect-api:latest
+          # Immutable release tag — rollouts and rollbacks are explicit and
+          # predictable. Replace :latest-style tags with the release tag (or
+          # full digest) produced by your CI on every deploy.
+          image: ghcr.io/hkmutawala01/church-connect-api:0.2.0
           ports: [{ containerPort: 4000 }]
           envFrom:
             - configMapRef: { name: church-connect-config }
@@ -99,7 +116,7 @@ spec:
         runAsUser: 1000
       containers:
         - name: web
-          image: ghcr.io/hkmutawala01/church-connect-web:latest
+          image: ghcr.io/hkmutawala01/church-connect-web:0.2.0
           ports: [{ containerPort: 3000 }]
           env:
             - name: API_INTERNAL_URL

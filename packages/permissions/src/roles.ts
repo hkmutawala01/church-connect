@@ -51,6 +51,7 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
       ...read('pastoral', 'prayer', 'welfare'),
       'welfare:approve',
       'discipleship:write',
+      'children:override',
     ],
   },
   {
@@ -84,6 +85,7 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
       ...read('members', 'families', 'visitors', 'attendance', 'ministries', 'groups', 'events', 'volunteers', 'worship', 'giving', 'accounting', 'children', 'media', 'discipleship', 'comms', 'documents', 'reports', 'settings', 'users', 'audit'),
       ...write('members', 'families', 'visitors', 'attendance', 'ministries', 'groups', 'events', 'volunteers', 'worship', 'children', 'media', 'comms', 'documents', 'settings', 'users'),
       'members:export',
+      'children:override',
     ],
   },
   {

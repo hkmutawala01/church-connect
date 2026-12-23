@@ -13,7 +13,7 @@ import { APP_CONFIG } from '../../common/tokens';
 import type { AppConfig } from '@church-connect/config';
 import { Public, SelfScope, CurrentUser, type AuthenticatedRequest, type AuthenticatedUser } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
-import { clientIpOf, consumeRateLimit } from '../../common/rate-limit';
+import { clientIpOf, RateLimitService } from '../../common/rate-limit.service';
 import { AuthService } from './auth.service';
 
 /** 429 in the shared error envelope. */
@@ -29,6 +29,7 @@ function rateLimited(): HttpException {
 export class AuthController {
   constructor(
     private readonly authService: AuthService,
+    private readonly rateLimit: RateLimitService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -45,7 +46,7 @@ export class AuthController {
     @Body(new ZodValidationPipe(registerSchema)) body: { email: string; password: string; firstName: string; lastName: string; phone?: string },
     @Res({ passthrough: true }) res: Response,
   ) {
-    if (!consumeRateLimit({ key: `auth:register:${clientIpOf(req)}`, limit: 5, windowMs: 60 * 60 * 1000 }).allowed) {
+    if (!(await this.rateLimit.consume({ key: `auth:register:${clientIpOf(req)}`, limit: 5, windowMs: 60 * 60 * 1000 })).allowed) {
       throw rateLimited();
     }
     const result = await this.authService.register({ ...body, ip: req.ip });
@@ -61,8 +62,9 @@ export class AuthController {
     @Body(new ZodValidationPipe(loginSchema)) body: { email: string; password: string },
     @Res({ passthrough: true }) res: Response,
   ) {
-    // Brute-force protection: 10 attempts per IP per 10 minutes.
-    if (!consumeRateLimit({ key: `auth:login:${clientIpOf(req)}`, limit: 10, windowMs: 10 * 60 * 1000 }).allowed) {
+    // Brute-force protection: 10 attempts per IP per 10 minutes (shared
+    // across API replicas through the PostgreSQL-backed store).
+    if (!(await this.rateLimit.consume({ key: `auth:login:${clientIpOf(req)}`, limit: 10, windowMs: 10 * 60 * 1000 })).allowed) {
       throw rateLimited();
     }
     const result = await this.authService.login({
@@ -82,7 +84,7 @@ export class AuthController {
     @Body(new ZodValidationPipe(refreshSchema)) body: { refreshToken?: string },
     @Res({ passthrough: true }) res: Response,
   ) {
-    if (!consumeRateLimit({ key: `auth:refresh:${clientIpOf(req)}`, limit: 30, windowMs: 10 * 60 * 1000 }).allowed) {
+    if (!(await this.rateLimit.consume({ key: `auth:refresh:${clientIpOf(req)}`, limit: 30, windowMs: 10 * 60 * 1000 })).allowed) {
       throw rateLimited();
     }
     const cookieToken = (req.cookies as Record<string, string> | undefined)?.[REFRESH_COOKIE];

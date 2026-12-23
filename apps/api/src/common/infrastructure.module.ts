@@ -12,6 +12,7 @@ import type { Pool } from 'pg';
 import { loadAppConfig, type AppConfig } from '@church-connect/config';
 import { createDb, createPool, type Db } from '@church-connect/database';
 import { AuditService } from './audit.service';
+import { RateLimitService } from './rate-limit.service';
 import { APP_CONFIG, PG_POOL, DB } from './tokens';
 
 
@@ -30,8 +31,9 @@ import { APP_CONFIG, PG_POOL, DB } from './tokens';
       inject: [PG_POOL],
     },
     AuditService,
+    RateLimitService,
   ],
-  exports: [APP_CONFIG, PG_POOL, DB, AuditService],
+  exports: [APP_CONFIG, PG_POOL, DB, AuditService, RateLimitService],
 })
 export class InfrastructureModule implements OnModuleDestroy {
   constructor(@Inject(PG_POOL) private readonly pool: Pool) {}

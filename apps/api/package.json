@@ -6,7 +6,8 @@
     "dev": "nest start --watch",
     "build": "nest build",
     "start": "node dist/main.js",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
   },
   "dependencies": {
     "@church-connect/api-client": "workspace:*",
@@ -29,11 +30,16 @@
   },
   "devDependencies": {
     "@nestjs/cli": "^12.1.0",
+    "@nestjs/testing": "^12.7.6",
     "@types/cookie-parser": "^1.4.9",
     "@types/express": "^5.0.3",
     "@types/multer": "2.0.0",
     "@types/node": "^26.6.12",
     "@types/pg": "^8.15.0",
-    "typescript": "^5.9.3"
+    "@types/supertest": "^6.0.3",
+    "pg": "^8.23.1",
+    "supertest": "^7.1.4",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
   }
 }

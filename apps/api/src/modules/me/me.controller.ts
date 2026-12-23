@@ -16,6 +16,7 @@ const prayerCreateSchema = z.object({
 const giveSchema = z.object({
   fundId: uuidSchema,
   amount: z.string().regex(/^\d+(\.\d{1,2})?$/, 'amount must be a positive amount with at most 2 decimals'),
+  phone: z.string().trim().min(10).max(20),
   channel: z.enum(['mobile_money', 'cash', 'bank']).optional(),
   notes: z.string().trim().max(500).optional(),
 });
@@ -79,8 +80,13 @@ export class MeController {
     return this.meService.myGiving(ctx.tenantId!, ctx.userId);
   }
 
+  /**
+   * Give via M-Pesa: starts the STK-push lifecycle. The gift stays PENDING
+   * until Safaricom's callback confirms payment — only then are the receipt
+   * and ledger entry issued (see PaymentsController).
+   */
   @Post('giving')
-  @HttpCode(201)
+  @HttpCode(202)
   async give(
     @CurrentContext() ctx: TenantRequestContext,
     @Body(new ZodValidationPipe(giveSchema)) body: Record<string, unknown>,

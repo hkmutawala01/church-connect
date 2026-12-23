@@ -65,6 +65,37 @@ const childCreateSchema = z.object({
   guardianMemberId: uuidSchema.optional(),
 });
 
+/**
+ * Secure checkout: at least one pickup identifier is required; the service
+ * refuses the release unless the collector resolves to a VERIFIED authorized
+ * pickup or a recorded guardian.
+ */
+const childCheckoutSchema = z
+  .object({
+    pickupMemberId: uuidSchema.optional(),
+    pickupName: z.string().trim().min(2).max(120).optional(),
+    pickupPhone: z.string().trim().min(9).max(20).optional(),
+  })
+  .refine((v) => v.pickupMemberId || v.pickupName || v.pickupPhone, {
+    message: 'Provide pickupMemberId, pickupName or pickupPhone.',
+  });
+
+/** Emergency override — separate children:override permission, reason mandatory. */
+const childCheckoutOverrideSchema = z.object({
+  releasedTo: z.string().trim().min(2).max(120),
+  reason: z.string().trim().min(10).max(500),
+});
+
+const pickupCreateSchema = z
+  .object({
+    pickupMemberId: uuidSchema.optional(),
+    fullName: z.string().trim().min(2).max(120).optional(),
+    phone: z.string().trim().min(9).max(20).optional(),
+  })
+  .refine((v) => v.pickupMemberId || v.fullName, {
+    message: 'Provide pickupMemberId or fullName.',
+  });
+
 const incidentCreateSchema = z.object({
   childId: uuidSchema.optional(),
   severity: z.enum(['low', 'medium', 'high', 'critical']).default('medium'),
@@ -265,14 +296,57 @@ export class ChildrenController {
     return this.childrenService.checkin(ctx.tenantId!, ctx.userId, body);
   }
 
+  /**
+   * Secure checkout: the collector must resolve to a VERIFIED authorized
+   * pickup or recorded guardian — a typed name alone is never proof.
+   */
   @Patch('checkins/:id/checkout')
   @RequirePermissions('children:write')
   async checkout(
     @CurrentContext() ctx: TenantRequestContext,
     @Param('id') id: string,
-    @Body() body: { releasedTo: string },
+    @Body(new ZodValidationPipe(childCheckoutSchema)) body: { pickupMemberId?: string; pickupName?: string; pickupPhone?: string },
   ) {
-    return this.childrenService.checkout(ctx.tenantId!, ctx.userId, id, body.releasedTo);
+    return this.childrenService.checkout(ctx.tenantId!, ctx.userId, id, body);
+  }
+
+  /**
+   * Emergency override — separate `children:override` permission. The staff
+   * member identifies the collector and states a reason; both are recorded
+   * in the immutable audit log.
+   */
+  @Post('checkins/:id/checkout/override')
+  @RequirePermissions('children:override')
+  async checkoutOverride(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(childCheckoutOverrideSchema)) body: { releasedTo: string; reason: string },
+  ) {
+    return this.childrenService.checkoutOverride(ctx.tenantId!, ctx.userId, id, body);
+  }
+
+  /** Authorized pickup registry for a child. */
+  @Get(':id/pickups')
+  @RequirePermissions('children:read')
+  async listPickups(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
+    return this.childrenService.listPickups(ctx.tenantId!, ctx.userId, id);
+  }
+
+  @Post(':id/pickups')
+  @RequirePermissions('children:write')
+  async addPickup(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(pickupCreateSchema)) body: { pickupMemberId?: string; fullName?: string; phone?: string },
+  ) {
+    return this.childrenService.addPickup(ctx.tenantId!, ctx.userId, id, body);
+  }
+
+  /** Mark an authorized pickup as identity-verified. */
+  @Patch('pickups/:id/verify')
+  @RequirePermissions('children:write')
+  async verifyPickup(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
+    return this.childrenService.verifyPickup(ctx.tenantId!, ctx.userId, id);
   }
 
   /** Safeguarding incidents — separate safeguarding permission. */

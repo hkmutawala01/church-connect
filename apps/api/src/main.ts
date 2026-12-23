@@ -31,6 +31,31 @@ function securityHeaders(req: { url?: string; headers: Record<string, string | u
   next();
 }
 
+/**
+ * CORS: credentialed requests are ONLY accepted from explicitly trusted
+ * origins. CORS_ALLOWED_ORIGINS is a comma-separated allowlist; without it,
+ * production allows no cross-origin requests at all (same-origin only) and
+ * development defaults to the local web + Expo dev origins.
+ */
+function corsOriginAllowlist(): string[] {
+  const raw = process.env.CORS_ALLOWED_ORIGINS;
+  if (raw) {
+    return raw.split(',').map((o) => o.trim()).filter(Boolean);
+  }
+  if (process.env.NODE_ENV === 'production') {
+    return []; // same-origin only — browsers enforce nothing cross-origin
+  }
+  return [
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+    'http://localhost:3001',
+    // Expo / React Native development clients.
+    'http://localhost:8081',
+    'http://localhost:19000',
+    'http://localhost:19006',
+  ];
+}
+
 async function bootstrap() {
   // Works from both src/ (tsx) and dist/ (built) — apps/api/<x> → repo root.
   const repoRoot = path.resolve(__dirname, '../../..');
@@ -38,10 +63,20 @@ async function bootstrap() {
 
   const app = await NestFactory.create(AppModule, { bufferLogs: false });
 
+  // Correct client IPs behind the load balancer / ingress (single trusted
+  // hop) — required for per-IP rate limiting to work in clustered deploys.
+  const expressApp = app.getHttpAdapter().getInstance() as { set: (k: string, v: unknown) => void };
+  expressApp.set('trust proxy', 1);
+
   app.use(securityHeaders);
   app.use(cookieParser());
   app.setGlobalPrefix('v1');
-  app.enableCors({ origin: true, credentials: true });
+  const origins = corsOriginAllowlist();
+  app.enableCors({
+    origin: origins.length > 0 ? origins : false,
+    credentials: true,
+    methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
+  });
   app.useGlobalFilters(new AllExceptionsFilter());
   app.useGlobalInterceptors(new LoggingInterceptor());
   app.enableShutdownHooks();

@@ -1,0 +1,140 @@
+/**
+ * Rate limiting for public endpoints.
+ *
+ * Multi-replica safe: counters live in the shared PostgreSQL store by
+ * default (every API replica sees the same window). A single-process
+ * in-memory store is used only when explicitly selected via
+ * RATE_LIMIT_STORE=memory (local development / unit tests) — with a loud
+ * warning, because per-instance counters under-count when replicas > 1.
+ *
+ * Fixed-window semantics: `hits` inside [windowStart, windowStart+window).
+ * The one-request boundary burst between windows is acceptable for these
+ * low-volume intake endpoints and keeps the counter arithmetic atomic in a
+ * single UPSERT (no locking race across replicas).
+ */
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import type { Pool } from 'pg';
+import { PG_POOL } from './tokens';
+
+export interface RateLimitOptions {
+  /** Unique key, e.g. `${route}:${clientIp}`. */
+  key: string;
+  /** Max requests inside the window. */
+  limit: number;
+  /** Window length in milliseconds. */
+  windowMs: number;
+}
+
+export interface RateLimitResult {
+  allowed: boolean;
+  /** Retry after this many milliseconds (0 when allowed). */
+  retryAfterMs: number;
+  /** Which store served the decision. */
+  store: 'postgres' | 'memory';
+}
+
+interface RateLimitStore {
+  consume(key: string, limit: number, windowMs: number): Promise<RateLimitResult>;
+}
+
+/** ── In-memory store (single instance ONLY) ─────────────────────────────── */
+class InMemoryStore implements RateLimitStore {
+  private readonly buckets = new Map<string, { windowStart: number; hits: number }>();
+
+  async consume(key: string, limit: number, windowMs: number): Promise<RateLimitResult> {
+    const now = Date.now();
+    const windowStart = Math.floor(now / windowMs) * windowMs;
+    const entry = this.buckets.get(key);
+    if (!entry || entry.windowStart !== windowStart) {
+      this.buckets.set(key, { windowStart, hits: 1 });
+      if (this.buckets.size > 10_000) {
+        for (const [k, v] of this.buckets) {
+          if (v.windowStart !== windowStart) this.buckets.delete(k);
+        }
+      }
+      return { allowed: true, retryAfterMs: 0, store: 'memory' };
+    }
+    entry.hits += 1;
+    if (entry.hits > limit) {
+      return { allowed: false, retryAfterMs: windowStart + windowMs - now, store: 'memory' };
+    }
+    return { allowed: true, retryAfterMs: 0, store: 'memory' };
+  }
+}
+
+/** ── PostgreSQL store (shared across replicas) ──────────────────────────── */
+class PostgresStore implements RateLimitStore {
+  private sweepAt = 0;
+
+  constructor(private readonly pool: Pool) {}
+
+  async consume(key: string, limit: number, windowMs: number): Promise<RateLimitResult> {
+    const now = Date.now();
+    const windowStart = Math.floor(now / windowMs) * windowMs;
+
+    // Atomic fixed-window increment: a single statement, so two replicas
+    // hitting the same bucket at the same time can never lose a count.
+    const { rows } = await this.pool.query<{ hits: number }>(
+      `INSERT INTO rate_limit_counters (bucket_key, window_start, hits)
+       VALUES ($1, to_timestamp($2 / 1000.0), 1)
+       ON CONFLICT (bucket_key) DO UPDATE SET
+         hits = CASE WHEN rate_limit_counters.window_start = to_timestamp($2 / 1000.0)
+                     THEN rate_limit_counters.hits + 1 ELSE 1 END,
+         window_start = to_timestamp($2 / 1000.0)
+       RETURNING hits`,
+      [key, windowStart],
+    );
+    const hits = Number(rows[0]?.hits ?? 1);
+
+    // Occasional sweep of long-expired windows (owner-free, cheap).
+    if (now > this.sweepAt) {
+      this.sweepAt = now + 10 * 60 * 1000;
+      void this.pool
+        .query('DELETE FROM rate_limit_counters WHERE window_start < now() - interval \'2 hours\'')
+        .catch(() => undefined);
+    }
+
+    if (hits > limit) {
+      return { allowed: false, retryAfterMs: windowStart + windowMs - now, store: 'postgres' };
+    }
+    return { allowed: true, retryAfterMs: 0, store: 'postgres' };
+  }
+}
+
+@Injectable()
+export class RateLimitService {
+  private readonly logger = new Logger('RateLimit');
+  private readonly store: RateLimitStore;
+  private readonly degradedMemory = new InMemoryStore();
+  private degraded = false;
+
+  constructor(@Inject(PG_POOL) pool: Pool) {
+    const preferred = process.env.RATE_LIMIT_STORE ?? 'postgres';
+    if (preferred === 'memory') {
+      this.store = new InMemoryStore();
+      this.logger.warn('In-memory rate limiting selected (RATE_LIMIT_STORE=memory). Only safe with ONE API replica.');
+    } else {
+      this.store = new PostgresStore(pool);
+    }
+  }
+
+  async consume({ key, limit, windowMs }: RateLimitOptions): Promise<RateLimitResult> {
+    try {
+      this.degraded = false;
+      return await this.store.consume(key, limit, windowMs);
+    } catch (err) {
+      // Fail OPEN but loudly: a limiter outage must not take the church's
+      // login down. Per-instance memory keeps rough protection meanwhile.
+      if (!this.degraded) {
+        this.degraded = true;
+        this.logger.error(`Rate-limit store failed, failing open with per-instance fallback: ${(err as Error).message}`);
+      }
+      return this.degradedMemory.consume(key, limit, windowMs);
+    }
+  }
+}
+
+/** Best-effort client IP from proxied requests (single trusted hop). */
+export function clientIpOf(request: { ip?: string; ips?: string[] }): string {
+  return request.ips?.[0] ?? request.ip ?? 'unknown';
+}
