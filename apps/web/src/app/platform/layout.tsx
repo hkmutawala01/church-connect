@@ -7,6 +7,8 @@ export const metadata = { title: 'Platform console' };
 const NAV: PortalNavItem[] = [
   { href: '/platform', label: 'Overview', icon: 'dashboard' },
   { href: '/platform/tenants', label: 'Churches', icon: 'tenants' },
+  { href: '/platform/plans', label: 'Plans', icon: 'reports' },
+  { href: '/platform/audit', label: 'Audit log', icon: 'prayer' },
 ];
 
 export default async function PlatformLayout({ children }: { children: React.ReactNode }) {

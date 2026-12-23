@@ -1,6 +1,7 @@
 import { redirect } from 'next/navigation';
 import { getServerSession } from '@/lib/session';
 import { serverApi } from '@/lib/server-api';
+import Link from 'next/link';
 import { createApiClient } from '@church-connect/api-client';
 import { Badge, Card, CardHeader, DataTable, PageHeader, Pagination, statusTone } from '@church-connect/ui';
 
@@ -46,10 +47,10 @@ export default async function PlatformTenantsPage({
                   key: 'name',
                   header: 'Church',
                   render: (row) => (
-                    <div>
+                    <Link href={`/platform/tenants/${row.id}`} className="hover:underline">
                       <p className="font-medium">{row.name}</p>
                       <p className="text-xs text-[var(--cc-text-muted)]">{row.slug}</p>
-                    </div>
+                    </Link>
                   ),
                 },
                 {

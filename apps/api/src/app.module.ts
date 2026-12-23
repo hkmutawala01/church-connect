@@ -14,6 +14,7 @@ import { OperationsModule } from './modules/operations/operations.module';
 import { FinanceModule } from './modules/finance/finance.module';
 import { CareModule } from './modules/care/care.module';
 import { MeModule } from './modules/me/me.module';
+import { AnalyticsModule } from './modules/analytics/analytics.module';
 import { DigitalModule } from './modules/digital/digital.module';
 
 @Module({
@@ -29,6 +30,7 @@ import { DigitalModule } from './modules/digital/digital.module';
     FinanceModule,
     CareModule,
     MeModule,
+    AnalyticsModule,
     DigitalModule,
   ],
   providers: [

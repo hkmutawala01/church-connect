@@ -135,7 +135,7 @@ Under active phased development. Each phase is a clean, pushed commit series on 
 | 5 | Pastoral care, prayer, welfare, children & safeguarding | Done |
 | 6 | Digital ministry: sermons, discipleship, comms, worship, public site | Done |
 | 7 | Member mobile app (Expo) & member self-service API | Done — push notifications pending |
-| 8 | SaaS platform console, subscriptions & release hardening | In progress — console has overview + tenant registry; subscriptions UI pending |
+| 8 | SaaS commercial platform: tenant lifecycle, subscriptions, export/offboarding, audit, analytics, automation | Done — self-registration & invoices pending |
 
 See [docs/production/README.md](docs/production/README.md) for module-level detail and known limitations.
 

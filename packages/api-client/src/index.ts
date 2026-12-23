@@ -959,6 +959,76 @@ export function createApiClient(options: ApiClientOptions) {
             }
           >
         >('/platform/tenants', { query }),
+      tenantDetail: (id: string) =>
+        request<{
+          tenant: { id: string; name: string; slug: string; status: string; timezone: string; currency: string; country: string | null; createdAt: string };
+          subscription: { plan: string; planCode: string; status: string; currentPeriodEnd: string | null; priceMonthly: string | null } | null;
+          usage: { member_count: number; branch_count: number };
+          domains: { domain: string; isPrimary: boolean; verifiedAt: string | null }[];
+          recentAudit: { action: string; createdAt: string; actorEmail: string | null }[];
+        }>(`/platform/tenants/${id}`),
+      setTenantStatus: (id: string, status: 'active' | 'suspended' | 'pending') =>
+        request<{ id: string; name: string; slug: string; status: string }>(`/platform/tenants/${id}/status`, {
+          method: 'POST',
+          body: { status },
+        }),
+      changePlan: (id: string, planCode: string) =>
+        request<{ plan: string; planCode: string; status: string }>(`/platform/tenants/${id}/subscription`, {
+          method: 'POST',
+          body: { planCode },
+        }),
+      exportTenant: (id: string) =>
+        request<{
+          exportedAt: string;
+          format: string;
+          counts: { members: number; branches: number; services: number; donations: number };
+        }>(`/platform/tenants/${id}/export`),
+      offboardTenant: (id: string, confirmSlug: string) =>
+        request<{ ok: true; offboarded: string }>(`/platform/tenants/${id}/offboard`, {
+          method: 'POST',
+          body: { confirmSlug },
+        }),
+      plans: () =>
+        request<{
+          items: {
+            id: string;
+            code: string;
+            name: string;
+            priceMonthly: string;
+            currency: string;
+            maxMembers: number | null;
+            features: string[] | null;
+            isActive: boolean;
+            subscribers: number;
+          }[];
+        }>('/platform/plans'),
+      audit: (page?: number) =>
+        request<{
+          items: {
+            id: string;
+            tenantId: string | null;
+            action: string;
+            actorEmail: string | null;
+            resourceType: string | null;
+            resourceId: string | null;
+            metadata: Record<string, unknown>;
+            createdAt: string;
+          }[];
+          total: number;
+          page: number;
+          pageSize: number;
+        }>('/platform/audit', { query: { page } }),
+    },
+
+    analytics: {
+      overview: () =>
+        request<{
+          memberGrowth: { month: string; joined: number }[];
+          memberStatus: { status: string; count: number }[];
+          givingTrend: { month: string; total: string; donations: number }[];
+          attendanceTrend: { month: string; sessions: number; attendees: number }[];
+          engagement: { group_members: number; ministry_members: number; volunteers: number };
+        }>('/analytics/overview'),
     },
   };
 }

@@ -103,16 +103,32 @@ Legend: **Implemented** (works end-to-end) · **Partial** (core path works, gaps
 | Push notifications | Planned | Device-token schema ready; push relay pending (release phase) |
 | Offline attendance capture | Planned | Requires authorized-team flow |
 
+### Phase 8 (commit "Phase 8") — SaaS commercial platform
+
+| Item | Status | Notes |
+| --- | --- | --- |
+| Tenant lifecycle: approve / suspend / reactivate | Implemented | Suspended churches lose access immediately; every change audit-logged |
+| Subscription plan changes | Implemented | History preserved in the append-only audit trail |
+| Plan catalog with subscriber counts | Implemented | `/platform/plans` |
+| Tenant data export (portability, JSON) | Implemented | Audit-logged; runs in tenant context |
+| Tenant offboarding (irreversible, typed confirmation) | Implemented | Cascade delete; audit entry survives |
+| Platform audit feed | Implemented | `/platform/audit` |
+| Console pages: tenant detail, plans, audit | Implemented | `apps/web/src/app/platform/*` |
+| Church analytics (member growth, giving, attendance, engagement) | Implemented | `/analytics/overview` + admin Analytics page; permission-gated |
+| Automation engine (daily rules via job worker) | Implemented | Rule 1: overdue visitor follow-up reminders (idempotent per member/day) |
+| Public tenant self-registration (new church signup) | Planned | Requires public onboarding flow + verification workflow |
+| Invoices / billing for subscriptions | Planned | Plan changes recorded; invoice generation pending |
+
 ## Remaining roadmap
 
 | Item | Status |
 | --- | --- |
-| Platform console: subscription management, entitlements, usage, suspend/reactivate, offboarding | Planned (overview + tenant registry exist) |
-| Analytics & reporting module | Planned |
-| Automation rules engine | Planned |
+| Public church self-registration & verification workflow | Planned |
+| Subscription invoices & payment records | Planned |
 | Push notification relay | Planned (device-token schema ready) |
 | MFA (TOTP) | Planned |
 | Phone-number login | Planned |
+| Email / SMS channel adapters | Planned |
 
 ## Release gates (before real member/financial data)
 

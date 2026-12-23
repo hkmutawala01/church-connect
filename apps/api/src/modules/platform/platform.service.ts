@@ -1,13 +1,24 @@
-import { Inject, Injectable } from '@nestjs/common';
-import { asc, desc, eq, sql } from 'drizzle-orm';
+import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import {
   type Db,
+  auditLogs,
+  branches,
+  donations,
+  funds,
+  members,
   runAsPlatform,
+  runAsTenant,
+  services,
   subscriptionPlans,
+  tenantBranding,
+  tenantDomains,
+  tenantSettings,
   tenantSubscriptions,
   tenants,
 } from '@church-connect/database';
 import { DB } from '../../common/tokens';
+import { AuditService } from '../../common/audit.service';
 
 /**
  * Platform console data. Everything here runs under the PLATFORM context:
@@ -16,7 +27,10 @@ import { DB } from '../../common/tokens';
  */
 @Injectable()
 export class PlatformService {
-  constructor(@Inject(DB) private readonly db: Db) {}
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    private readonly audit: AuditService,
+  ) {}
 
   async overview() {
     return runAsPlatform(this.db, async (tx) => {
@@ -97,6 +111,249 @@ export class PlatformService {
         page,
         pageSize,
       };
+    });
+  }
+
+  // ── Commercial operations ────────────────────────────────────────────────
+
+  private async getTenantOrThrow(tx: Parameters<Parameters<typeof runAsPlatform>[1]>[0], tenantId: string) {
+    const [tenant] = await tx.select().from(tenants).where(eq(tenants.id, tenantId)).limit(1);
+    if (!tenant) throw new NotFoundException('Tenant not found.');
+    return tenant;
+  }
+
+  async tenantDetail(tenantId: string) {
+    return runAsPlatform(this.db, async (tx) => {
+      const tenant = await this.getTenantOrThrow(tx, tenantId);
+      const [subscription] = await tx
+        .select({
+          status: tenantSubscriptions.status,
+          currentPeriodEnd: tenantSubscriptions.currentPeriodEnd,
+          planName: subscriptionPlans.name,
+          planCode: subscriptionPlans.code,
+          planPrice: subscriptionPlans.monthlyPrice,
+        })
+        .from(tenantSubscriptions)
+        .leftJoin(subscriptionPlans, eq(subscriptionPlans.id, tenantSubscriptions.planId))
+        .where(eq(tenantSubscriptions.tenantId, tenantId))
+        .limit(1);
+      const usage = await tx.execute<{ member_count: number; branch_count: number }>(
+        sql`SELECT member_count, branch_count FROM platform_tenant_usage WHERE tenant_id = ${tenantId}`,
+      );
+      const domainRows = await tx
+        .select({ domain: tenantDomains.domain, isPrimary: tenantDomains.isPrimary, verifiedAt: tenantDomains.verifiedAt })
+        .from(tenantDomains)
+        .where(eq(tenantDomains.tenantId, tenantId));
+      const recentAudit = await tx
+        .select({ action: auditLogs.action, createdAt: auditLogs.createdAt, actorEmail: auditLogs.actorEmail })
+        .from(auditLogs)
+        .where(eq(auditLogs.tenantId, tenantId))
+        .orderBy(desc(auditLogs.createdAt))
+        .limit(10);
+      return {
+        tenant,
+        subscription: subscription?.planName
+          ? { plan: subscription.planName, planCode: subscription.planCode, status: subscription.status, currentPeriodEnd: subscription.currentPeriodEnd, priceMonthly: subscription.planPrice }
+          : null,
+        usage: usage.rows[0] ?? { member_count: 0, branch_count: 0 },
+        domains: domainRows,
+        recentAudit,
+      };
+    });
+  }
+
+  /** Approve / suspend / reactivate a tenant. Audit-logged. */
+  async setTenantStatus(tenantId: string, status: 'active' | 'suspended' | 'pending', actorId: string, actorEmail: string) {
+    if (!['active', 'suspended', 'pending'].includes(status)) {
+      throw new BadRequestException('Invalid status.');
+    }
+    const result = await runAsPlatform(this.db, async (tx) => {
+      const tenant = await this.getTenantOrThrow(tx, tenantId);
+      const [updated] = await tx
+        .update(tenants)
+        .set({ status, updatedAt: new Date() })
+        .where(eq(tenants.id, tenantId))
+        .returning({ id: tenants.id, name: tenants.name, slug: tenants.slug, status: tenants.status });
+      return { before: tenant.status, after: updated };
+    });
+    await this.audit.record({
+      action: `tenant.status.${status}`,
+      tenantId,
+      actorId,
+      actorEmail,
+      resourceType: 'tenant',
+      resourceId: tenantId,
+      metadata: { from: result.before, to: status },
+    });
+    return result.after;
+  }
+
+  /** Change a tenant's plan. History is preserved in the audit trail. */
+  async changePlan(tenantId: string, planCode: string, actorId: string, actorEmail: string) {
+    const result = await runAsPlatform(this.db, async (tx) => {
+      await this.getTenantOrThrow(tx, tenantId);
+      const [plan] = await tx
+        .select({ id: subscriptionPlans.id, code: subscriptionPlans.code, name: subscriptionPlans.name })
+        .from(subscriptionPlans)
+        .where(eq(subscriptionPlans.code, planCode))
+        .limit(1);
+      if (!plan) throw new NotFoundException('Plan not found.');
+
+      const [existing] = await tx
+        .select({ id: tenantSubscriptions.id, planId: tenantSubscriptions.planId, status: tenantSubscriptions.status })
+        .from(tenantSubscriptions)
+        .where(eq(tenantSubscriptions.tenantId, tenantId))
+        .limit(1);
+
+      if (existing) {
+        const [updated] = await tx
+          .update(tenantSubscriptions)
+          .set({ planId: plan.id, status: 'active' })
+          .where(eq(tenantSubscriptions.id, existing.id))
+          .returning({ id: tenantSubscriptions.id, status: tenantSubscriptions.status });
+        return { plan, subscription: updated, previousPlanId: existing.planId };
+      }
+      const [created] = await tx
+        .insert(tenantSubscriptions)
+        .values({ tenantId, planId: plan.id, status: 'active' })
+        .returning({ id: tenantSubscriptions.id, status: tenantSubscriptions.status });
+      return { plan, subscription: created, previousPlanId: null };
+    });
+
+    await this.audit.record({
+      action: 'tenant.subscription.changed',
+      tenantId,
+      actorId,
+      actorEmail,
+      resourceType: 'subscription',
+      resourceId: tenantId,
+      metadata: { planCode, previousPlanId: result.previousPlanId },
+    });
+    return { plan: result.plan.name, planCode: result.plan.code, status: result.subscription.status };
+  }
+
+  /**
+   * Full tenant data export (JSON) — data portability for offboarding.
+   * Runs in the tenant's own context to read tenant-owned rows; every export
+   * is audit-logged. This is the tenant's data handed back to the tenant.
+   */
+  async exportTenantData(tenantId: string, actorId: string, actorEmail: string) {
+    const registry = await runAsPlatform(this.db, async (tx) => {
+      const tenant = await this.getTenantOrThrow(tx, tenantId);
+      const [branding] = await tx.select().from(tenantBranding).where(eq(tenantBranding.tenantId, tenantId)).limit(1);
+      const [settings] = await tx.select().from(tenantSettings).where(eq(tenantSettings.tenantId, tenantId)).limit(1);
+      const domainRows = await tx.select().from(tenantDomains).where(eq(tenantDomains.tenantId, tenantId));
+      const planRows = await tx
+        .select({ planCode: subscriptionPlans.code, status: tenantSubscriptions.status, periodEnd: tenantSubscriptions.currentPeriodEnd })
+        .from(tenantSubscriptions)
+        .leftJoin(subscriptionPlans, eq(subscriptionPlans.id, tenantSubscriptions.planId))
+        .where(eq(tenantSubscriptions.tenantId, tenantId));
+      return { tenant, branding: branding ?? null, settings: settings ?? null, domains: domainRows, subscription: planRows[0] ?? null };
+    });
+
+    const data = await runAsTenant(this.db, tenantId, async (tx) => {
+      const memberRows = await tx.select().from(members);
+      const branchRows = await tx.select().from(branches);
+      const serviceRows = await tx.select().from(services);
+      const fundRows = await tx.select().from(funds);
+      // Financial exports are amount-level only; no donor linking beyond member ids.
+      const donationRows = await tx.select().from(donations);
+      return {
+        members: memberRows.length,
+        branches: branchRows.length,
+        services: serviceRows.length,
+        funds: fundRows,
+        donations: donationRows.map((d) => ({ id: d.id, fundId: d.fundId, memberId: d.memberId, amount: d.amount, currency: d.currency, channel: d.channel, donationDate: d.donationDate, status: d.status })),
+      };
+    });
+
+    await this.audit.record({
+      action: 'tenant.export',
+      tenantId,
+      actorId,
+      actorEmail,
+      resourceType: 'tenant',
+      resourceId: tenantId,
+      metadata: { scope: 'full data export (offboarding/portability)' },
+    });
+
+    return {
+      exportedAt: new Date().toISOString(),
+      format: 'church-connect/tenant-export/1',
+      registry,
+      counts: { members: data.members, branches: data.branches, services: data.services, donations: data.donations.length },
+      ...data,
+    };
+  }
+
+  /**
+   * Tenant offboarding: irreversible deletion of the tenant and all of its
+   * data (cascades). Requires typing the tenant slug as confirmation.
+   * The audit entry survives (tenant_id is set null by the cascade).
+   */
+  async offboardTenant(tenantId: string, confirmSlug: string, actorId: string, actorEmail: string) {
+    const tenant = await runAsPlatform(this.db, async (tx) => this.getTenantOrThrow(tx, tenantId));
+    if (confirmSlug !== tenant.slug) {
+      throw new BadRequestException('Confirmation slug does not match the tenant. Offboarding aborted.');
+    }
+    await this.audit.record({
+      action: 'tenant.offboarded',
+      tenantId,
+      actorId,
+      actorEmail,
+      resourceType: 'tenant',
+      resourceId: tenantId,
+      metadata: { name: tenant.name, slug: tenant.slug, confirmed: true },
+    });
+    await runAsPlatform(this.db, async (tx) => {
+      await tx.delete(tenants).where(eq(tenants.id, tenantId));
+    });
+    return { ok: true, offboarded: tenant.slug };
+  }
+
+  /** Platform-wide audit feed (append-only). */
+  async auditFeed(query: { page?: number; pageSize?: number }) {
+    const page = query.page ?? 1;
+    const pageSize = Math.min(query.pageSize ?? 50, 200);
+    return runAsPlatform(this.db, async (tx) => {
+      const rows = await tx
+        .select({
+          id: auditLogs.id,
+          tenantId: auditLogs.tenantId,
+          action: auditLogs.action,
+          actorEmail: auditLogs.actorEmail,
+          resourceType: auditLogs.resourceType,
+          resourceId: auditLogs.resourceId,
+          metadata: auditLogs.metadata,
+          createdAt: auditLogs.createdAt,
+        })
+        .from(auditLogs)
+        .orderBy(desc(auditLogs.createdAt))
+        .limit(pageSize)
+        .offset((page - 1) * pageSize);
+      const [total] = await tx.select({ count: sql<number>`count(*)::int` }).from(auditLogs);
+      return { items: rows, total: total?.count ?? 0, page, pageSize };
+    });
+  }
+
+  /** Plan catalog with subscriber counts. */
+  async plans() {
+    return runAsPlatform(this.db, async (tx) => {
+      const rows = await tx
+        .select({
+          id: subscriptionPlans.id,
+          code: subscriptionPlans.code,
+          name: subscriptionPlans.name,
+          priceMonthly: subscriptionPlans.monthlyPrice,
+          currency: subscriptionPlans.currency,
+          maxMembers: subscriptionPlans.maxMembers,
+          features: subscriptionPlans.features,
+          isActive: subscriptionPlans.isActive,
+          subscribers: sql<number>`(SELECT count(*)::int FROM tenant_subscriptions ts WHERE ts.plan_id = subscription_plans.id AND ts.status = 'active')`,
+        })
+        .from(subscriptionPlans)
+        .orderBy(asc(subscriptionPlans.sortOrder));
+      return { items: rows };
     });
   }
 }
