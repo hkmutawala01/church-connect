@@ -2,10 +2,10 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { ChevronRight, Church, Loader2 } from 'lucide-react';
+import { ChevronRight, Church, KeyRound, Loader2 } from 'lucide-react';
 import { Button, Card, FormField, Input, Badge } from '@church-connect/ui';
 import { browserApi } from '@/lib/api';
-import type { AuthSession, MembershipInfo } from '@church-connect/types';
+import type { AuthSession, LoginResult, MembershipInfo } from '@church-connect/types';
 
 interface DemoAccount {
   email: string;
@@ -25,6 +25,9 @@ export function LoginForm() {
   const [busy, setBusy] = useState(false);
   const [memberships, setMemberships] = useState<MembershipInfo[] | null>(null);
   const [demoAccounts, setDemoAccounts] = useState<DemoAccount[]>([]);
+  /** Set after login() returns an MFA challenge — the second-factor step. */
+  const [mfaToken, setMfaToken] = useState<string | null>(null);
+  const [code, setCode] = useState('');
 
   useEffect(() => {
     api.public
@@ -63,24 +66,49 @@ export function LoginForm() {
     setMemberships(pending);
   }
 
+  /** Routes a login-family response: MFA challenge, platform user, or done. */
+  async function handleLoginResult(result: LoginResult) {
+    if ('mfaRequired' in result) {
+      setMfaToken(result.mfaToken);
+      return;
+    }
+    if (!result.memberships.length) {
+      if (result.user.isPlatformUser) {
+        router.push('/platform');
+        router.refresh();
+      } else {
+        setError('This account is not yet a member of any church.');
+      }
+      return;
+    }
+    await completeLogin(result.memberships);
+  }
+
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
     setError(null);
     setBusy(true);
     try {
       const result = await api.auth.login({ email, password });
-      if (!result.memberships.length) {
-        if (result.user.isPlatformUser) {
-          router.push('/platform');
-          router.refresh();
-        } else {
-          setError('This account is not yet a member of any church.');
-        }
-        return;
-      }
-      await completeLogin(result.memberships);
+      await handleLoginResult(result);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sign in failed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitMfa(event: React.FormEvent) {
+    event.preventDefault();
+    if (!mfaToken) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const result = await api.auth.mfaVerify({ mfaToken, code });
+      setMfaToken(null);
+      await handleLoginResult(result);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'That code did not match.');
     } finally {
       setBusy(false);
     }
@@ -106,12 +134,7 @@ export function LoginForm() {
     setBusy(true);
     try {
       const result = await api.auth.login({ email: account.email, password: 'Demo!1234' });
-      if (!result.memberships.length) {
-        router.push('/platform');
-        router.refresh();
-        return;
-      }
-      await completeLogin(result.memberships);
+      await handleLoginResult(result);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sign in failed.');
       setBusy(false);
@@ -132,6 +155,56 @@ export function LoginForm() {
         <a href="/login" className="mt-5 inline-block text-sm font-medium text-brand hover:underline">
           Back to sign in
         </a>
+      </Card>
+    );
+  }
+
+  if (mfaToken) {
+    return (
+      <Card className="p-8 max-w-md w-full">
+        <div className="flex items-center gap-3">
+          <span className="w-10 h-10 rounded-full bg-brand text-accent flex items-center justify-center">
+            <KeyRound size={18} />
+          </span>
+          <div>
+            <h1 className="font-heading text-xl font-semibold">Two-factor verification</h1>
+            <p className="text-xs text-[var(--cc-text-muted)]">Signed in as {email}</p>
+          </div>
+        </div>
+        <p className="mt-4 text-sm text-[var(--cc-text-muted)]">
+          Enter the 6-digit code from your authenticator app, or one of your backup codes.
+        </p>
+        <form onSubmit={submitMfa} className="mt-5 space-y-4">
+          <FormField label="Verification code" htmlFor="mfa-code">
+            <Input
+              id="mfa-code"
+              inputMode="text"
+              autoComplete="one-time-code"
+              autoFocus
+              required
+              value={code}
+              onChange={(e) => setCode(e.target.value.toUpperCase())}
+              placeholder="123456 or ABCD-2345"
+              className="tracking-widest font-mono"
+            />
+          </FormField>
+          {error ? <p className="text-sm text-[var(--cc-danger)]">{error}</p> : null}
+          <Button type="submit" block disabled={busy}>
+            {busy ? <Loader2 size={16} className="animate-spin" /> : null}
+            {busy ? 'Verifying…' : 'Verify and sign in'}
+          </Button>
+        </form>
+        <button
+          type="button"
+          onClick={() => {
+            setMfaToken(null);
+            setCode('');
+            setError(null);
+          }}
+          className="mt-4 w-full text-sm text-[var(--cc-text-muted)] hover:text-brand transition"
+        >
+          ← Use a different account
+        </button>
       </Card>
     );
   }

@@ -11,6 +11,7 @@ import {
   GraduationCap,
   HandHeart,
   HeartHandshake,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -123,13 +124,22 @@ export function PortalShell({
             <p className="text-sm font-medium text-[var(--cc-text)] truncate">{userName}</p>
             <p className="text-xs text-[var(--cc-text-subtle)] truncate">{userEmail}</p>
           </div>
-          <button
-            onClick={logout}
-            title="Sign out"
-            className="p-2 rounded-[var(--cc-radius-sm)] text-[var(--cc-text-muted)] hover:bg-[var(--cc-danger-bg)] hover:text-[var(--cc-danger)] transition"
-          >
-            <LogOut size={16} />
-          </button>
+          <div className="flex items-center gap-1">
+            <Link
+              href="/account/security"
+              title="Account security (two-factor authentication)"
+              className="p-2 rounded-[var(--cc-radius-sm)] text-[var(--cc-text-muted)] hover:bg-[var(--cc-surface-muted)] hover:text-brand transition"
+            >
+              <KeyRound size={16} />
+            </Link>
+            <button
+              onClick={logout}
+              title="Sign out"
+              className="p-2 rounded-[var(--cc-radius-sm)] text-[var(--cc-text-muted)] hover:bg-[var(--cc-danger-bg)] hover:text-[var(--cc-danger)] transition"
+            >
+              <LogOut size={16} />
+            </button>
+          </div>
         </div>
       </div>
     </div>

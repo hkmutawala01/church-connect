@@ -10,6 +10,7 @@ import React, { createContext, useContext, useEffect, useMemo, useState } from '
 import type { ApiClient } from '@church-connect/api-client';
 import { createMobileApi, primeToken } from './api';
 import { cacheClearAll } from './offline';
+import { registerForPush, resetPushRegistration } from './push';
 import {
   clearAll,
   getRefreshToken,
@@ -20,12 +21,18 @@ import {
 
 type AuthStatus = 'loading' | 'signedOut' | 'needsChurch' | 'ready';
 
+/** signIn() result: a routing decision or the MFA challenge to continue with. */
+export type SignInOutcome = 'needsChurch' | 'ready' | { mfaToken: string };
+
 interface AuthContextValue {
   status: AuthStatus;
   session: StoredSession | null;
   api: ApiClient;
-  signIn: (email: string, password: string) => Promise<'needsChurch' | 'ready'>;
-  register: (input: { email: string; password: string; firstName: string; lastName: string; phone?: string }) => Promise<'needsChurch' | 'ready'>;
+  /** A { mfaToken } result means the password was accepted and the code is next. */
+  signIn: (email: string, password: string) => Promise<SignInOutcome>;
+  /** Second factor: exchanges the login() challenge for a session. */
+  completeMfa: (mfaToken: string, code: string) => Promise<'needsChurch' | 'ready'>;
+  register: (input: { email: string; password: string; firstName: string; lastName: string; phone?: string }) => Promise<'needsChurch'>;
   selectChurch: (tenantId: string) => Promise<void>;
   signOut: () => Promise<void>;
 }
@@ -36,6 +43,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>('loading');
   const [session, setSession] = useState<StoredSession | null>(null);
   const api = useMemo(() => createMobileApi(), []);
+
+  // Signed in: register this device for push notifications (best-effort —
+  // permission denial or a missing EAS project never blocks the session).
+  useEffect(() => {
+    if (status === 'ready' && session) {
+      void registerForPush(api);
+    }
+  }, [status, session, api]);
 
   // Cold start: restore the session by refreshing the token.
   useEffect(() => {
@@ -101,8 +116,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return nextStatus;
   }
 
-  async function signIn(email: string, password: string): Promise<'needsChurch' | 'ready'> {
+  async function signIn(email: string, password: string): Promise<SignInOutcome> {
     const result = await api.auth.login({ email, password });
+    if ('mfaRequired' in result) return { mfaToken: result.mfaToken };
+    return persistFromLogin(result.user, result.memberships);
+  }
+
+  async function completeMfa(mfaToken: string, code: string): Promise<'needsChurch' | 'ready'> {
+    const result = await api.auth.mfaVerify({ mfaToken, code });
     return persistFromLogin(result.user, result.memberships);
   }
 
@@ -168,12 +189,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // The offline cache holds tenant-scoped content (announcements, events,
     // sermons). On a shared device it must never outlive the session.
     await cacheClearAll().catch(() => undefined);
+    resetPushRegistration();
     setSession(null);
     setStatus('signedOut');
   }
 
   const value = useMemo<AuthContextValue>(
-    () => ({ status, session, api, signIn, register, selectChurch, signOut }),
+    () => ({ status, session, api, signIn, completeMfa, register, selectChurch, signOut }),
     [status, session, api],
   );
 

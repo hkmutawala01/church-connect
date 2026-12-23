@@ -7,8 +7,17 @@ import {
   accessCookieOptions,
   refreshCookieOptions,
 } from '@church-connect/auth';
-import { loginSchema, refreshSchema, registerSchema, selectTenantSchema } from '@church-connect/validation';
-import type { AuthSession, AuthTokens } from '@church-connect/types';
+import {
+  loginSchema,
+  mfaActivateSchema,
+  mfaDisableSchema,
+  mfaRegenerateBackupCodesSchema,
+  mfaVerifySchema,
+  refreshSchema,
+  registerSchema,
+  selectTenantSchema,
+} from '@church-connect/validation';
+import type { AuthSession, AuthTokens, LoginResult } from '@church-connect/types';
 import { APP_CONFIG } from '../../common/tokens';
 import type { AppConfig } from '@church-connect/config';
 import { Public, SelfScope, CurrentUser, type AuthenticatedRequest, type AuthenticatedUser } from '../../common/auth.decorators';
@@ -22,6 +31,21 @@ function rateLimited(): HttpException {
     { code: 'RATE_LIMITED', message: 'Too many attempts. Please wait a moment and try again.' },
     HttpStatus.TOO_MANY_REQUESTS,
   );
+}
+
+/**
+ * Stable per-USER rate-limit key for MFA verification: the challenge token's
+ * subject (decoded without verification — the key only needs to be stable,
+ * trust is established by the signature check in the service). Keying on the
+ * token itself would let an attacker reset the bucket by re-logging in.
+ */
+function mfaTokenSubject(token: string): string {
+  try {
+    const payload = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8'));
+    return typeof payload.sub === 'string' ? payload.sub : 'unknown';
+  } catch {
+    return 'unknown';
+  }
 }
 
 @ApiTags('auth')
@@ -72,8 +96,83 @@ export class AuthController {
       ip: req.ip,
       userAgent: req.headers['user-agent'],
     });
+    // MFA-enabled accounts receive a challenge, not a session — no cookies.
+    if ('mfaRequired' in result) {
+      res.clearCookie(ACCESS_COOKIE, { path: '/' });
+      res.clearCookie(REFRESH_COOKIE, { path: '/' });
+      return result;
+    }
     this.setCookies(res, result.tokens);
     return result;
+  }
+
+  /**
+   * Second factor: exchanges the login() challenge token plus a TOTP or
+   * backup code for a real session. Brute-force protected per user and IP —
+   * 6-digit codes must never be verifiable at password speeds.
+   */
+  @Public()
+  @HttpCode(200)
+  @Post('mfa/verify')
+  async mfaVerify(
+    @Req() req: Request,
+    @Body(new ZodValidationPipe(mfaVerifySchema)) body: { mfaToken: string; code: string },
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<LoginResult> {
+    if (
+      !(await this.rateLimit.consume({ key: `auth:mfa-ip:${clientIpOf(req)}`, limit: 10, windowMs: 10 * 60 * 1000 })).allowed
+      || !(await this.rateLimit.consume({ key: `auth:mfa-user:${mfaTokenSubject(body.mfaToken)}`, limit: 5, windowMs: 5 * 60 * 1000 })).allowed
+    ) {
+      throw rateLimited();
+    }
+    const result = await this.authService.loginMfa({
+      mfaToken: body.mfaToken,
+      code: body.code,
+      ip: req.ip,
+      userAgent: req.headers['user-agent'],
+    });
+    this.setCookies(res, result.tokens);
+    return result;
+  }
+
+  @SelfScope()
+  @Get('mfa/status')
+  async mfaStatus(@CurrentUser() user: AuthenticatedUser) {
+    return this.authService.mfaStatus(user.id);
+  }
+
+  @SelfScope()
+  @Post('mfa/enroll')
+  async mfaEnroll(@CurrentUser() user: AuthenticatedUser) {
+    return this.authService.mfaEnroll(user.id, user.email);
+  }
+
+  @SelfScope()
+  @Post('mfa/activate')
+  async mfaActivate(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodValidationPipe(mfaActivateSchema)) body: { code: string },
+  ) {
+    return this.authService.mfaActivate(user.id, user.email, body.code);
+  }
+
+  @SelfScope()
+  @Post('mfa/disable')
+  async mfaDisable(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodValidationPipe(mfaDisableSchema)) body: { password: string; code: string },
+  ) {
+    await this.authService.mfaDisable(user.id, user.email, body);
+    return { ok: true };
+  }
+
+  @SelfScope()
+  @Post('mfa/backup-codes')
+  async mfaRegenerateBackupCodes(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodValidationPipe(mfaRegenerateBackupCodesSchema)) body: { password: string },
+  ) {
+    return this.authService.mfaRegenerateBackupCodes(user.id, user.email, body.password);
   }
 
   @Public()

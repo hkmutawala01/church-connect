@@ -29,6 +29,13 @@ export const users = pgTable('users', {
   phone: text('phone').unique(),
   phoneVerifiedAt: timestamp('phone_verified_at', { withTimezone: true }),
   passwordHash: text('password_hash').notNull(),
+  /**
+   * TOTP secret, AES-256-GCM encrypted (ENCRYPTION_KEY). Null when MFA is
+   * off; a pending enrollment is signalled by a non-null secret with a null
+   * mfa_enabled_at. A database dump alone cannot mint codes.
+   */
+  mfaSecret: text('mfa_secret'),
+  mfaEnabledAt: timestamp('mfa_enabled_at', { withTimezone: true }),
   /** active | deactivated | deletion_requested */
   status: text('status').notNull().default('active'),
   isPlatformUser: boolean('is_platform_user').notNull().default(false),
@@ -72,6 +79,25 @@ export const sessions = pgTable(
     lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
   },
   (t) => [index('sessions_user_idx').on(t.userId)],
+);
+
+/**
+ * Single-use TOTP recovery codes; only sha256 hashes are stored, consumed
+ * atomically (used_at) at first successful redemption. Global table (no
+ * tenant data) filtered at the application layer, like `sessions`.
+ */
+export const mfaBackupCodes = pgTable(
+  'mfa_backup_codes',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    codeHash: text('code_hash').notNull(),
+    usedAt: timestamp('used_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('mfa_backup_codes_user_idx').on(t.userId)],
 );
 
 // ── Roles & permissions (tenant-scoped with global catalog) ──────────────

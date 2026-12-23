@@ -5,7 +5,7 @@ import { NextResponse, type NextRequest } from 'next/server';
  * pages. Full verification (token validity, membership, permissions)
  * happens server-side in every portal layout against the API.
  */
-const PROTECTED_PREFIXES = ['/admin', '/pastor', '/platform'];
+const PROTECTED_PREFIXES = ['/admin', '/pastor', '/platform', '/account'];
 
 export function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -22,5 +22,5 @@ export function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/admin/:path*', '/pastor/:path*', '/platform/:path*'],
+  matcher: ['/admin/:path*', '/pastor/:path*', '/platform/:path*', '/account/:path*'],
 };

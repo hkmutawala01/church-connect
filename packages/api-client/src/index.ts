@@ -8,7 +8,11 @@
 import type {
   AuthSession,
   AuthTokens,
+  LoginResult,
   MembershipInfo,
+  MfaEnrollment,
+  MfaLoginResult,
+  MfaStatus,
   PaginatedResult,
   TenantSummary,
 } from '@church-connect/types';
@@ -130,11 +134,27 @@ export function createApiClient(options: ApiClientOptions) {
           expectsTokens: true,
         }),
       login: (input: { email: string; password: string }) =>
-        request<{ user: AuthSession['user']; memberships: MembershipInfo[]; tokens: AuthTokens }>('/auth/login', {
+        request<LoginResult>('/auth/login', {
+          method: 'POST',
+          body: input,
+          // No-op when the response is an MFA challenge (no tokens key).
+          expectsTokens: true,
+        }),
+      /** Exchanges the login() MFA challenge for a session (tokens are captured on success). */
+      mfaVerify: (input: { mfaToken: string; code: string }) =>
+        request<MfaLoginResult>('/auth/mfa/verify', {
           method: 'POST',
           body: input,
           expectsTokens: true,
         }),
+      mfaStatus: () => request<MfaStatus>('/auth/mfa/status'),
+      mfaEnroll: () => request<MfaEnrollment>('/auth/mfa/enroll', { method: 'POST' }),
+      mfaActivate: (input: { code: string }) =>
+        request<{ backupCodes: string[] }>('/auth/mfa/activate', { method: 'POST', body: input }),
+      mfaDisable: (input: { password: string; code: string }) =>
+        request<{ ok: true }>('/auth/mfa/disable', { method: 'POST', body: input }),
+      mfaRegenerateBackupCodes: (input: { password: string }) =>
+        request<{ backupCodes: string[] }>('/auth/mfa/backup-codes', { method: 'POST', body: input }),
       selectTenant: (input: { tenantId: string }) =>
         request<{ session: AuthSession; tokens: AuthTokens }>('/auth/select-tenant', {
           method: 'POST',
@@ -886,6 +906,18 @@ export function createApiClient(options: ApiClientOptions) {
         }>('/me/notifications'),
       markNotificationRead: (id: string) =>
         request<{ id: string; readAt: string }>(`/me/notifications/${id}/read`, { method: 'PATCH' }),
+      /** Push token registry (idempotent per token; own devices only). */
+      registerDevice: (input: { token: string; platform: 'ios' | 'android' | 'web'; appVersion?: string }) =>
+        request<{ id: string; platform: string; token: string; appVersion: string | null; createdAt: string }>('/me/devices', {
+          method: 'POST',
+          body: input,
+        }),
+      myDevices: () =>
+        request<{
+          items: { id: string; platform: string; token: string; appVersion: string | null; createdAt: string }[];
+        }>('/me/devices'),
+      removeDevice: (id: string) =>
+        request<{ ok: true }>(`/me/devices/${id}`, { method: 'DELETE' }),
       myPrayer: () =>
         request<{
           items: {

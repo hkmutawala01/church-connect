@@ -1,4 +1,4 @@
-import { Inject, Injectable, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { and, desc, eq, isNotNull, lt, sql } from 'drizzle-orm';
 import {
   type Db,
@@ -15,6 +15,7 @@ import {
   visitorFollowups,
 } from '@church-connect/database';
 import { DB } from '../../common/tokens';
+import { PushService } from './push.service';
 
 /**
  * PostgreSQL-backed job queue using SELECT … FOR UPDATE SKIP LOCKED —
@@ -25,8 +26,12 @@ import { DB } from '../../common/tokens';
 export class JobService implements OnModuleInit, OnModuleDestroy {
   private timer: NodeJS.Timeout | null = null;
   private processing = false;
+  private readonly logger = new Logger(JobService.name);
 
-  constructor(@Inject(DB) private readonly db: Db) {}
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    private readonly push: PushService,
+  ) {}
 
   onModuleInit(): void {
     // Worker loop: poll every 3 seconds.
@@ -153,6 +158,10 @@ export class JobService implements OnModuleInit, OnModuleDestroy {
     );
 
     for (const tenant of tenantRows) {
+      // Populated inside the tenant transaction; the push fan-out runs AFTER
+      // it commits so device delivery never depends on an open transaction.
+      let pushTargets: string[] = [];
+      let overdueCount = 0;
       await runAsTenant(this.db, tenant.id, async (tx) => {
         // Rule 1: overdue visitor follow-ups.
         const overdue = await tx
@@ -165,61 +174,80 @@ export class JobService implements OnModuleInit, OnModuleDestroy {
               lt(visitorFollowups.dueAt, today),
             ),
           );
+        if (overdue.length === 0) return;
 
-        if (overdue.length > 0) {
-          // Church owner's member record receives the daily digest.
-          const [ownerMembership] = await tx
-            .select({ userId: tenantMemberships.userId })
-            .from(tenantMemberships)
-            .where(and(eq(tenantMemberships.tenantId, tenant.id), eq(tenantMemberships.isOwner, true)))
+        // Church owner's member record receives the daily digest.
+        const [ownerMembership] = await tx
+          .select({ userId: tenantMemberships.userId })
+          .from(tenantMemberships)
+          .where(and(eq(tenantMemberships.tenantId, tenant.id), eq(tenantMemberships.isOwner, true)))
+          .limit(1);
+        let ownerMemberId: string | null = null;
+        if (ownerMembership) {
+          const [ownerMember] = await tx
+            .select({ id: members.id })
+            .from(members)
+            .where(and(eq(members.tenantId, tenant.id), eq(members.userId, ownerMembership.userId)))
             .limit(1);
-          let ownerMemberId: string | null = null;
-          if (ownerMembership) {
-            const [ownerMember] = await tx
-              .select({ id: members.id })
-              .from(members)
-              .where(and(eq(members.tenantId, tenant.id), eq(members.userId, ownerMembership.userId)))
-              .limit(1);
-            ownerMemberId = ownerMember?.id ?? null;
-          }
-
-          const targets = new Set<string>(
-            [...overdue.map((f) => f.assignedToMemberId).filter((id): id is string => Boolean(id)), ownerMemberId].filter(
-              (id): id is string => Boolean(id),
-            ),
-          );
-
-          for (const memberId of targets) {
-            // Idempotency guard: one digest per member per day.
-            const already = await tx
-              .select({ id: notifications.id })
-              .from(notifications)
-              .where(
-                and(
-                  eq(notifications.memberId, memberId),
-                  eq(notifications.type, 'automation.overdue_followups'),
-                  sql`${notifications.createdAt}::date = ${today}::date`,
-                ),
-              )
-              .limit(1);
-            if (already.length > 0) continue;
-
-            await tx.insert(notifications).values({
-              tenantId: tenant.id,
-              memberId,
-              type: 'automation.overdue_followups',
-              title: 'Follow-ups need attention',
-              body: `${overdue.length} visitor follow-up${overdue.length === 1 ? ' is' : 's are'} overdue at ${tenant.name}. Open Visitors to catch up.`,
-            });
-          }
+          ownerMemberId = ownerMember?.id ?? null;
         }
+
+        const targets = new Set<string>(
+          [...overdue.map((f) => f.assignedToMemberId).filter((id): id is string => Boolean(id)), ownerMemberId].filter(
+            (id): id is string => Boolean(id),
+          ),
+        );
+
+        for (const memberId of targets) {
+          // Idempotency guard: one digest per member per day.
+          const already = await tx
+            .select({ id: notifications.id })
+            .from(notifications)
+            .where(
+              and(
+                eq(notifications.memberId, memberId),
+                eq(notifications.type, 'automation.overdue_followups'),
+                sql`${notifications.createdAt}::date = ${today}::date`,
+              ),
+            )
+            .limit(1);
+          if (already.length > 0) continue;
+
+          await tx.insert(notifications).values({
+            tenantId: tenant.id,
+            memberId,
+            type: 'automation.overdue_followups',
+            title: 'Follow-ups need attention',
+            body: `${overdue.length} visitor follow-up${overdue.length === 1 ? ' is' : 's are'} overdue at ${tenant.name}. Open Visitors to catch up.`,
+          });
+        }
+
+        pushTargets = [...targets];
+        overdueCount = overdue.length;
       });
+
+      // Device push for the same digest (title/body only — never
+      // confidential content). Best-effort: never fails the job.
+      if (pushTargets.length > 0) {
+        await this.push
+          .deliverToMembers(tenant.id, pushTargets, {
+            title: 'Follow-ups need attention',
+            body: `${overdueCount} visitor follow-up${overdueCount === 1 ? ' is' : 's are'} overdue at ${tenant.name}.`,
+            data: { kind: 'automation', type: 'overdue_followups' },
+          })
+          .catch((error) =>
+            this.logger.warn(`push fan-out failed for tenant ${tenant.id}: ${String(error)}`),
+          );
+      }
     }
   }
 
   /** Fan out a campaign: recipients + in-app notifications, tenant-scoped. */
   private async dispatchCampaign(campaignId: string, tenantId: string | null): Promise<void> {
     if (!tenantId) return;
+    let memberIds: string[] = [];
+    let campaignTitle = '';
+    let campaignBody = '';
     await runAsTenant(this.db, tenantId, async (tx) => {
       const [campaign] = await tx
         .select()
@@ -263,7 +291,25 @@ export class JobService implements OnModuleInit, OnModuleDestroy {
           sentCount: memberRows.length,
         })
         .where(eq(messageCampaigns.id, campaignId));
+
+      memberIds = memberRows.map((member) => member.id);
+      campaignTitle = campaign.title;
+      campaignBody = campaign.body;
     });
+
+    // Device push for the campaign (title/body only). Runs AFTER the
+    // transaction commits — in-app delivery must never depend on the relay.
+    if (memberIds.length > 0) {
+      await this.push
+        .deliverToMembers(tenantId, memberIds, {
+          title: campaignTitle,
+          body: campaignBody,
+          data: { kind: 'campaign' },
+        })
+        .catch((error) =>
+          this.logger.warn(`push fan-out failed for campaign ${campaignId}: ${String(error)}`),
+        );
+    }
   }
 
   /** Queue depth for monitoring surfaces. */

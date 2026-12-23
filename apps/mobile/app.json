@@ -42,6 +42,12 @@
         {
           "faceIDPermission": "Allow Church Connect to use Face ID for quick sign-in."
         }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#FCA311"
+        }
       ]
     ],
     "experiments": {

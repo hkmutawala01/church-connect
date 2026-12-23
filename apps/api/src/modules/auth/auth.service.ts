@@ -5,18 +5,29 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import {
+  DEVELOPMENT_ENCRYPTION_KEY,
+  decryptContent,
+  encryptContent,
+  generateBackupCodes,
   generateOpaqueToken,
+  generateTotpSecret,
+  hashBackupCode,
   hashPassword,
   hashToken,
   signAccessToken,
+  signMfaToken,
   REFRESH_TOKEN_TTL_MS,
   ACCESS_TOKEN_TTL_SECONDS,
+  totpProvisioningUri,
+  verifyMfaToken,
   verifyPassword,
+  verifyTotp,
 } from '@church-connect/auth';
 import {
   type Db,
+  mfaBackupCodes,
   permissions as permissionsTable,
   rolePermissions,
   roles,
@@ -31,7 +42,11 @@ import {
 import type {
   AuthSession,
   AuthTokens,
+  LoginResult,
   MembershipInfo,
+  MfaEnrollment,
+  MfaLoginResult,
+  MfaStatus,
   SessionUser,
 } from '@church-connect/types';
 import { DB } from '../../common/tokens';
@@ -51,6 +66,10 @@ export class AuthService {
 
   private get secret(): string {
     return process.env.JWT_SECRET!;
+  }
+
+  private get encryptionKey(): string {
+    return process.env.ENCRYPTION_KEY || DEVELOPMENT_ENCRYPTION_KEY;
   }
 
   // ── Registration & login ───────────────────────────────────────────────
@@ -105,11 +124,7 @@ export class AuthService {
     };
   }
 
-  async login(input: { email: string; password: string; ip?: string; userAgent?: string }): Promise<{
-    user: SessionUser;
-    memberships: MembershipInfo[];
-    tokens: AuthTokens;
-  }> {
+  async login(input: { email: string; password: string; ip?: string; userAgent?: string }): Promise<LoginResult> {
     const rows = await this.db
       .select({
         id: users.id,
@@ -117,6 +132,7 @@ export class AuthService {
         passwordHash: users.passwordHash,
         status: users.status,
         isPlatformUser: users.isPlatformUser,
+        mfaEnabledAt: users.mfaEnabledAt,
         firstName: userProfiles.firstName,
         lastName: userProfiles.lastName,
       })
@@ -137,6 +153,13 @@ export class AuthService {
       throw new UnauthorizedException('This account is not active.');
     }
 
+    // Password correct but TOTP enabled: no session is created yet. Issue a
+    // 5-minute challenge token that only grants the right to submit one code.
+    if (user.mfaEnabledAt) {
+      const mfaToken = await signMfaToken({ sub: user.id, email: user.email }, this.secret);
+      return { mfaRequired: true, mfaToken };
+    }
+
     const issued = await this.createSession(user.id, null, input.ip, input.userAgent);
     const memberships = await this.getMemberships(user.id);
 
@@ -155,6 +178,252 @@ export class AuthService {
       memberships,
       tokens: issued.tokens,
     };
+  }
+
+  /**
+   * Second factor: verifies the challenge token from login() plus a TOTP
+   * code or a single-use backup code, and only then creates the session.
+   * Rate limiting happens in the controller (per-user, per-IP).
+   */
+  async loginMfa(input: {
+    mfaToken: string;
+    code: string;
+    ip?: string;
+    userAgent?: string;
+  }): Promise<MfaLoginResult> {
+    let claims;
+    try {
+      claims = await verifyMfaToken(input.mfaToken, this.secret);
+    } catch {
+      throw new UnauthorizedException('This code request has expired. Please sign in again.');
+    }
+
+    const rows = await this.db
+      .select({
+        id: users.id,
+        email: users.email,
+        status: users.status,
+        isPlatformUser: users.isPlatformUser,
+        mfaSecret: users.mfaSecret,
+        mfaEnabledAt: users.mfaEnabledAt,
+        firstName: userProfiles.firstName,
+        lastName: userProfiles.lastName,
+      })
+      .from(users)
+      .leftJoin(userProfiles, eq(userProfiles.userId, users.id))
+      .where(eq(users.id, claims.sub))
+      .limit(1);
+
+    const user = rows[0];
+    if (!user || !user.mfaEnabledAt || !user.mfaSecret) {
+      throw new UnauthorizedException('Multi-factor authentication is not enabled for this account.');
+    }
+    if (user.status !== 'active') {
+      throw new UnauthorizedException('This account is not active.');
+    }
+
+    const secret = decryptContent(user.mfaSecret, this.encryptionKey);
+    const codeOk = verifyTotp(secret, input.code);
+    const backupUsed = codeOk ? false : await this.redeemBackupCode(user.id, input.code);
+    if (!codeOk && !backupUsed) {
+      throw new UnauthorizedException('Invalid verification code.');
+    }
+
+    const issued = await this.createSession(user.id, null, input.ip, input.userAgent);
+    const memberships = await this.getMemberships(user.id);
+    await this.audit.record({
+      action: backupUsed ? 'auth.login_mfa_backup' : 'auth.login_mfa',
+      actorId: user.id,
+      actorEmail: user.email,
+      resourceType: 'session',
+      resourceId: issued.sessionId,
+      ip: input.ip,
+    });
+
+    const name = [user.firstName, user.lastName].filter(Boolean).join(' ') || user.email;
+    return {
+      user: { id: user.id, email: user.email, name, isPlatformUser: user.isPlatformUser },
+      memberships,
+      tokens: issued.tokens,
+    };
+  }
+
+  /** Atomically consumes a backup code; returns false when invalid/used. */
+  private async redeemBackupCode(userId: string, code: string): Promise<boolean> {
+    const redeemed = await this.db
+      .update(mfaBackupCodes)
+      .set({ usedAt: new Date() })
+      .where(
+        and(
+          eq(mfaBackupCodes.userId, userId),
+          eq(mfaBackupCodes.codeHash, hashBackupCode(code)),
+          isNull(mfaBackupCodes.usedAt),
+        ),
+      )
+      .returning({ id: mfaBackupCodes.id });
+    return redeemed.length > 0;
+  }
+
+  // ── MFA enrollment (self-service) ─────────────────────────────────────
+
+  async mfaStatus(userId: string): Promise<MfaStatus> {
+    const [row] = await this.db
+      .select({
+        secret: users.mfaSecret,
+        enabledAt: users.mfaEnabledAt,
+      })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    const remaining = await this.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(mfaBackupCodes)
+      .where(and(eq(mfaBackupCodes.userId, userId), isNull(mfaBackupCodes.usedAt)));
+    return {
+      enabled: Boolean(row?.enabledAt),
+      pending: Boolean(row?.secret) && !row?.enabledAt,
+      backupCodesRemaining: remaining[0]?.count ?? 0,
+    };
+  }
+
+  /**
+   * Step 1: generates and stores an encrypted secret in the PENDING state
+   * (mfa_enabled_at stays null until the first code confirms possession).
+   */
+  async mfaEnroll(userId: string, userEmail: string): Promise<MfaEnrollment> {
+    const [existing] = await this.db
+      .select({ enabledAt: users.mfaEnabledAt })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    if (existing?.enabledAt) {
+      throw new ConflictException('Multi-factor authentication is already enabled.');
+    }
+    const secret = generateTotpSecret();
+    await this.db
+      .update(users)
+      .set({ mfaSecret: encryptContent(secret, this.encryptionKey), updatedAt: new Date() })
+      .where(eq(users.id, userId));
+    await this.audit.record({
+      action: 'auth.mfa_enroll',
+      actorId: userId,
+      actorEmail: userEmail,
+      resourceType: 'user',
+      resourceId: userId,
+    });
+    return {
+      secret,
+      provisioningUri: totpProvisioningUri(secret, userEmail, 'Church Connect'),
+    };
+  }
+
+  /**
+   * Step 2: confirms enrollment with the code the authenticator app shows,
+   * flips mfa_enabled_at, and issues one-time backup codes.
+   */
+  async mfaActivate(userId: string, userEmail: string, code: string): Promise<{ backupCodes: string[] }> {
+    const [row] = await this.db
+      .select({ secret: users.mfaSecret, enabledAt: users.mfaEnabledAt })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    if (!row?.secret || row.enabledAt) {
+      throw new ConflictException('Start enrollment before activating.');
+    }
+    if (!verifyTotp(decryptContent(row.secret, this.encryptionKey), code)) {
+      throw new UnauthorizedException('That code did not match. Check the clock on your device and try again.');
+    }
+
+    await this.db
+      .update(users)
+      .set({ mfaEnabledAt: new Date(), updatedAt: new Date() })
+      .where(eq(users.id, userId));
+
+    const backupCodes = generateBackupCodes();
+    await this.db.delete(mfaBackupCodes).where(eq(mfaBackupCodes.userId, userId));
+    await this.db.insert(mfaBackupCodes).values(
+      backupCodes.map((code) => ({ userId, codeHash: hashBackupCode(code) })),
+    );
+
+    await this.audit.record({
+      action: 'auth.mfa_activate',
+      actorId: userId,
+      actorEmail: userEmail,
+      resourceType: 'user',
+      resourceId: userId,
+    });
+    return { backupCodes };
+  }
+
+  /** Turn MFA off — requires the password AND a current code (root credentials). */
+  async mfaDisable(userId: string, userEmail: string, input: { password: string; code?: string }): Promise<void> {
+    const [row] = await this.db
+      .select({ passwordHash: users.passwordHash, secret: users.mfaSecret, enabledAt: users.mfaEnabledAt })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    if (!row?.enabledAt) {
+      throw new ConflictException('Multi-factor authentication is not enabled.');
+    }
+    const passwordOk = await verifyPassword(input.password, row.passwordHash).catch(() => false);
+    if (!passwordOk) {
+      throw new UnauthorizedException('Invalid email or password.');
+    }
+    let codeOk = false;
+    if (row.secret && input.code) {
+      codeOk = verifyTotp(decryptContent(row.secret, this.encryptionKey), input.code)
+        || await this.redeemBackupCode(userId, input.code);
+    }
+    if (!codeOk) {
+      throw new UnauthorizedException('A current verification code is required to turn this off.');
+    }
+
+    await this.db
+      .update(users)
+      .set({ mfaSecret: null, mfaEnabledAt: null, updatedAt: new Date() })
+      .where(eq(users.id, userId));
+    await this.db.delete(mfaBackupCodes).where(eq(mfaBackupCodes.userId, userId));
+    await this.audit.record({
+      action: 'auth.mfa_disable',
+      actorId: userId,
+      actorEmail: userEmail,
+      resourceType: 'user',
+      resourceId: userId,
+    });
+  }
+
+  /** New backup codes — invalidates all previous ones. Password required. */
+  async mfaRegenerateBackupCodes(
+    userId: string,
+    userEmail: string,
+    password: string,
+  ): Promise<{ backupCodes: string[] }> {
+    const [row] = await this.db
+      .select({ passwordHash: users.passwordHash, enabledAt: users.mfaEnabledAt })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    if (!row?.enabledAt) {
+      throw new ConflictException('Multi-factor authentication is not enabled.');
+    }
+    const passwordOk = await verifyPassword(password, row.passwordHash).catch(() => false);
+    if (!passwordOk) {
+      throw new UnauthorizedException('Invalid email or password.');
+    }
+
+    const backupCodes = generateBackupCodes();
+    await this.db.delete(mfaBackupCodes).where(eq(mfaBackupCodes.userId, userId));
+    await this.db.insert(mfaBackupCodes).values(
+      backupCodes.map((code) => ({ userId, codeHash: hashBackupCode(code) })),
+    );
+    await this.audit.record({
+      action: 'auth.mfa_backup_regenerate',
+      actorId: userId,
+      actorEmail: userEmail,
+      resourceType: 'user',
+      resourceId: userId,
+    });
+    return { backupCodes };
   }
 
   // ── Tenant selection ───────────────────────────────────────────────────

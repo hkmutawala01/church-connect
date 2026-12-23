@@ -50,3 +50,43 @@ export interface AuthSession {
   memberships: MembershipInfo[];
   permissions: string[];
 }
+
+// ── Login results (MFA-aware) ──────────────────────────────────────────────
+
+/**
+ * Returned by POST /auth/login when the password is correct but TOTP MFA is
+ * enabled: no session exists yet, and the mfaToken is only a 5-minute
+ * challenge that grants the right to submit one code.
+ */
+export interface MfaChallenge {
+  mfaRequired: true;
+  mfaToken: string;
+}
+
+export interface LoginSuccess {
+  user: SessionUser;
+  memberships: MembershipInfo[];
+  tokens: AuthTokens;
+}
+
+export type LoginResult = MfaChallenge | LoginSuccess;
+
+/** Result of POST /auth/login followed by a valid MFA code. */
+export interface MfaLoginResult {
+  user: SessionUser;
+  memberships: MembershipInfo[];
+  tokens: AuthTokens;
+}
+
+export interface MfaStatus {
+  enabled: boolean;
+  /** A secret was generated but not yet confirmed with a first code. */
+  pending: boolean;
+  backupCodesRemaining: number;
+}
+
+export interface MfaEnrollment {
+  secret: string;
+  provisioningUri: string;
+}
+

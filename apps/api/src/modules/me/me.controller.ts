@@ -1,10 +1,11 @@
-import { Body, Controller, Get, HttpCode, Param, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
 import { uuidSchema } from '@church-connect/validation';
 import { CurrentContext } from '../../common/auth.decorators';
 import type { TenantRequestContext } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
+import { PushService } from '../digital/push.service';
 import { MeService } from './me.service';
 
 const prayerCreateSchema = z.object({
@@ -30,6 +31,13 @@ const dataRequestSchema = z.object({
   note: z.string().trim().max(1000).optional(),
 });
 
+/** Expo push token registration (R2c): upsert, must be idempotent per token. */
+const deviceRegisterSchema = z.object({
+  token: z.string().trim().min(10).max(512),
+  platform: z.enum(['ios', 'android', 'web']),
+  appVersion: z.string().trim().max(40).optional(),
+});
+
 /**
  * Member self-service endpoints (mobile app). Tenant scope (default): the
  * signed tenant claim is re-verified against the membership table on every
@@ -40,7 +48,10 @@ const dataRequestSchema = z.object({
 @ApiTags('me')
 @Controller('me')
 export class MeController {
-  constructor(private readonly meService: MeService) {}
+  constructor(
+    private readonly meService: MeService,
+    private readonly pushService: PushService,
+  ) {}
 
   @Get()
   async profile(@CurrentContext() ctx: TenantRequestContext) {
@@ -60,6 +71,30 @@ export class MeController {
   @Patch('notifications/:id/read')
   async markNotificationRead(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
     return this.meService.markNotificationRead(ctx.tenantId!, ctx.userId, id);
+  }
+
+  // ── Device push tokens (R2c) ──────────────────────────────────────────
+
+  /** Registers this device for push (idempotent per token; own devices only). */
+  @Post('devices')
+  @HttpCode(201)
+  async registerDevice(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Body(new ZodValidationPipe(deviceRegisterSchema)) body: { token: string; platform: 'ios' | 'android' | 'web'; appVersion?: string },
+  ) {
+    return this.pushService.registerDevice(ctx.userId, ctx.tenantId!, body);
+  }
+
+  @Get('devices')
+  async listDevices(@CurrentContext() ctx: TenantRequestContext) {
+    const items = await this.pushService.listDevices(ctx.userId);
+    return { items };
+  }
+
+  @Delete('devices/:id')
+  async removeDevice(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
+    await this.pushService.removeDevice(ctx.userId, id);
+    return { ok: true };
   }
 
   @Get('prayer')

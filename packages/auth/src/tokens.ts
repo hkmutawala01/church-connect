@@ -23,6 +23,8 @@ export interface AccessTokenClaims {
 
 export const ACCESS_TOKEN_TTL_SECONDS = 60 * 30; // 30 minutes
 export const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+/** MFA login challenge: short-lived, no session exists until the code passes. */
+export const MFA_TOKEN_TTL_SECONDS = 60 * 5; // 5 minutes
 
 /** Cookie names used by the web application. */
 export const ACCESS_COOKIE = 'cc_at';
@@ -52,6 +54,39 @@ export async function verifyAccessToken(token: string, secret: string): Promise<
   const { payload } = await jwtVerify(token, secretKey(secret), { issuer: 'church-connect' });
   if (payload.typ !== 'access') throw new Error('Wrong token type');
   return payload as unknown as AccessTokenClaims;
+}
+
+export interface MfaTokenClaims {
+  /** User id. */
+  sub: string;
+  email: string;
+  typ: 'mfa';
+}
+
+/**
+ * Pre-auth MFA challenge: issued by POST /auth/login when the password is
+ * correct but TOTP is enabled, and exchanged for a full session by
+ * POST /auth/mfa/verify. It grants NOTHING except the right to submit one
+ * 6-digit code — no tenant claim, no session, 5-minute expiry.
+ */
+export async function signMfaToken(
+  claims: Omit<MfaTokenClaims, 'typ'>,
+  secret: string,
+  ttlSeconds = MFA_TOKEN_TTL_SECONDS,
+): Promise<string> {
+  const iat = Math.floor(Date.now() / 1000);
+  return new SignJWT({ ...claims, typ: 'mfa' })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setIssuedAt(iat)
+    .setExpirationTime(iat + ttlSeconds)
+    .setIssuer('church-connect')
+    .sign(secretKey(secret));
+}
+
+export async function verifyMfaToken(token: string, secret: string): Promise<MfaTokenClaims> {
+  const { payload } = await jwtVerify(token, secretKey(secret), { issuer: 'church-connect' });
+  if (payload.typ !== 'mfa') throw new Error('Wrong token type');
+  return payload as unknown as MfaTokenClaims;
 }
 
 export interface RefreshTokenInfo {
