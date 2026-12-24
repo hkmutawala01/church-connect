@@ -5,7 +5,7 @@ import {
  memberListSchema,
  memberUpdateSchema,
  uuidSchema} from '@church-connect/validation';
-import { CurrentContext, RequirePermissions } from '../../common/auth.decorators';
+import { BranchScoped, CurrentContext, RequirePermissions } from '../../common/auth.decorators';
 import type { TenantRequestContext } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
 import { MembersService } from './members.service';
@@ -20,6 +20,7 @@ export class MembersController {
   ) {}
 
   @Get()
+  @BranchScoped()
   @RequirePermissions('members:read')
   async list(
     @CurrentContext() ctx: TenantRequestContext,
@@ -40,18 +41,20 @@ export class MembersController {
   }
 
   @Get(':id')
+  @BranchScoped()
   @RequirePermissions('members:read')
   async detail(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
-    return this.membersService.detail(ctx.tenantId!, ctx.userId, id);
+    return this.membersService.detail(ctx.tenantId!, ctx.userId, id, ctx.branchId);
   }
 
   @Post()
+  @BranchScoped()
   @RequirePermissions('members:write')
   async create(
     @CurrentContext() ctx: TenantRequestContext,
     @Body(new ZodValidationPipe(memberCreateSchema)) body: Record<string, unknown>,
   ) {
-    const created = await this.membersService.create(ctx.tenantId!, ctx.userId, body as never);
+    const created = await this.membersService.create(ctx.tenantId!, ctx.userId, body as never, ctx.branchId);
     // H8 (audit round 5): member edits are audit-logged.
     await this.audit.record({
       action: 'members.member_created',
@@ -65,13 +68,14 @@ export class MembersController {
   }
 
   @Patch(':id')
+  @BranchScoped()
   @RequirePermissions('members:write')
   async update(
     @CurrentContext() ctx: TenantRequestContext,
     @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(memberUpdateSchema)) body: Record<string, unknown>,
   ) {
-    const updated = await this.membersService.update(ctx.tenantId!, ctx.userId, id, body as never);
+    const updated = await this.membersService.update(ctx.tenantId!, ctx.userId, id, body as never, ctx.branchId);
     // H8 (audit round 5): member edits are audit-logged — record WHICH
     // fields changed, never their values (members may edit sensitive data).
     await this.audit.record({

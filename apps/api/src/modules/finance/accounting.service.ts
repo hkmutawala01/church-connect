@@ -268,7 +268,14 @@ export class AccountingService {
         .limit(1);
       const [created] = await tx
         .insert(expenses)
-        .values({ tenantId, ...input, amount, requestedByMemberId: actorMember?.id ?? null, status: 'submitted' })
+        .values({
+          tenantId,
+          ...input,
+          amount,
+          requestedByMemberId: actorMember?.id ?? null,
+          requestedByUserId: userId,
+          status: 'submitted',
+        })
         .returning();
       return created;
     }, userId);
@@ -298,7 +305,7 @@ export class AccountingService {
         .limit(1)
         .for('update');
       if (!expense) throw new NotFoundException('Expense not found.');
-      if (expense.requestedByMemberId && expense.requestedByMemberId === actorMember?.id) {
+      if (expense.requestedByUserId === userId || (expense.requestedByMemberId && expense.requestedByMemberId === actorMember?.id)) {
         throw new ForbiddenException('You cannot approve, reject or pay out your own expense request.');
       }
 

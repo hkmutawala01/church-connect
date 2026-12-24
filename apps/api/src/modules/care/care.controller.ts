@@ -255,7 +255,7 @@ export class PastoralController {
 @ApiTags('welfare')
 @Controller('welfare')
 export class WelfareController {
-  constructor(private readonly careService: CareService) {}
+  constructor(private readonly careService: CareService, private readonly audit: AuditService) {}
 
   @Get()
   @RequirePermissions('welfare:read')
@@ -290,7 +290,16 @@ export class WelfareController {
     @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(welfareDisburseSchema)) body: Record<string, unknown>,
   ) {
-    return this.careService.disburseWelfare(ctx.tenantId!, ctx.userId, id, body as never);
+    const result = await this.careService.disburseWelfare(ctx.tenantId!, ctx.userId, id, body as never);
+    await this.audit.record({
+      action: 'welfare.disbursement_recorded',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'welfare_disbursement',
+      resourceId: result.id,
+      metadata: { caseId: id, amount: result.amount, method: result.method },
+    });
+    return result;
   }
 }
 

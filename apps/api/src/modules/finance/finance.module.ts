@@ -6,6 +6,7 @@ import { AccountingService } from './accounting.service';
 import { MpesaService } from './mpesa.service';
 import { MpesaSettingsService } from './mpesa-settings.service';
 import { DARAJA_CLIENT_OVERRIDE } from './daraja.client';
+import { AuthModule } from '../auth/auth.module';
 
 /**
  * Finance domain: giving, M-Pesa payments, ledger, expenses and bank
@@ -14,6 +15,7 @@ import { DARAJA_CLIENT_OVERRIDE } from './daraja.client';
  * replace it to drive live-mode verification paths deterministically.
  */
 @Module({
+  imports: [AuthModule],
   controllers: [GivingController, AccountingController, PaymentsController],
   providers: [
     GivingService,

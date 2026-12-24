@@ -90,9 +90,19 @@ export class MailService {
 
 const appUrl = (): string => process.env.APP_URL ?? 'http://localhost:3000';
 
+const HTML_ENTITIES: Record<string, string> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+
+const escapeHtml = (value: string): string => value.replace(/[&<>"']/g, (character) => HTML_ENTITIES[character] ?? character);
+
 const wrap = (title: string, body: string): string =>
   `<!doctype html><html><body style="font-family:system-ui,sans-serif;max-width:36rem">` +
-  `<h2 style="color:#1e3a5f">Church Connect</h2><p><strong>${title}</strong></p>${body}` +
+  `<h2 style="color:#1e3a5f">Church Connect</h2><p><strong>${escapeHtml(title)}</strong></p>${body}` +
   `<p style="color:#667;font-size:.85rem">If you did not expect this email, you can ignore it.</p></body></html>`;
 
 export function verifyEmailMessage(to: string, name: string, token: string): MailMessage {
@@ -109,7 +119,7 @@ The link expires in 24 hours and can be used once.`,
     html: wrap(
       `Hello ${name},`,
       `<p>Confirm your email address to activate your account:</p>` +
-        `<p><a href="${url}">Verify my email</a></p>` +
+        `<p><a href="${escapeHtml(url)}">Verify my email</a></p>` +
         `<p>The link expires in 24 hours and can be used once.</p>`,
     ),
   };
@@ -128,7 +138,7 @@ ${url}
 The link expires in 30 minutes. If you did not request it, ignore this email — your password stays unchanged.`,
     html: wrap(
       'A password reset was requested for your account.',
-      `<p>Set a new password:</p><p><a href="${url}">Choose a new password</a></p>` +
+      `<p>Set a new password:</p><p><a href="${escapeHtml(url)}">Choose a new password</a></p>` +
         `<p>The link expires in 30 minutes. If you did not request it, ignore this email — your password stays unchanged.</p>`,
     ),
   };
@@ -147,7 +157,7 @@ ${url}
 The invitation expires in 7 days.`,
     html: wrap(
       `You have been invited to join ${churchName} on Church Connect.`,
-      `<p>Accept the invitation and set your password:</p><p><a href="${url}">Accept invitation</a></p>` +
+      `<p>Accept the invitation and set your password:</p><p><a href="${escapeHtml(url)}">Accept invitation</a></p>` +
         `<p>The invitation expires in 7 days.</p>`,
     ),
   };

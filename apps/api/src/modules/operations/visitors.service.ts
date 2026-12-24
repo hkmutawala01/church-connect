@@ -56,7 +56,11 @@ export class VisitorsService {
       const [{ value: total }] = await tx
         .select({ value: count() })
         .from(members)
-        .where(and(eq(members.tenantId, tenantId), eq(members.status, 'visitor')));
+        .where(and(
+          eq(members.tenantId, tenantId),
+          eq(members.status, 'visitor'),
+          ...(actorBranchId ? [or(eq(members.branchId, actorBranchId), isNull(members.branchId))] : []),
+        ));
 
       return { items: rows, total: Number(total), page: query.page, pageSize: query.pageSize };
     }, userId);
@@ -70,13 +74,23 @@ export class VisitorsService {
       firstName: string; lastName: string; gender?: string; phone?: string; email?: string;
       visitDate: string; serviceId?: string; source?: string; notes?: string;
     },
+    actorBranchId?: string,
   ) {
     return runAsTenant(this.db, tenantId, async (tx) => {
+      if (actorBranchId && input.serviceId) {
+        const [service] = await tx.select({ id: services.id }).from(services).where(and(
+          eq(services.id, input.serviceId),
+          eq(services.tenantId, tenantId),
+          or(eq(services.branchId, actorBranchId), isNull(services.branchId)),
+        )).limit(1);
+        if (!service) throw new NotFoundException('Service not found in your branch.');
+      }
       const nextNumber = await nextVisitorNumber(tx, tenantId);
       const [visitor] = await tx
         .insert(members)
         .values({
           tenantId,
+          branchId: actorBranchId,
           membershipNumber: nextNumber,
           firstName: input.firstName,
           lastName: input.lastName,
@@ -121,11 +135,14 @@ export class VisitorsService {
     tenantId: string,
     userId: string,
     query: { page: number; pageSize: number; status?: string },
+    actorBranchId?: string,
   ) {
     return runAsTenant(this.db, tenantId, async (tx) => {
-      const where = query.status
-        ? and(eq(visitorFollowups.tenantId, tenantId), eq(visitorFollowups.status, query.status))
-        : eq(visitorFollowups.tenantId, tenantId);
+      const where = and(
+        eq(visitorFollowups.tenantId, tenantId),
+        ...(query.status ? [eq(visitorFollowups.status, query.status)] : []),
+        ...(actorBranchId ? [or(eq(members.branchId, actorBranchId), isNull(members.branchId))] : []),
+      );
       const { limit, offset } = pageBounds(query);
       const rows = await tx
         .select({
@@ -149,6 +166,7 @@ export class VisitorsService {
       const [{ value: total }] = await tx
         .select({ value: count() })
         .from(visitorFollowups)
+        .innerJoin(members, eq(members.id, visitorFollowups.visitorMemberId))
         .where(where);
 
       return { items: rows, total: Number(total), page: query.page, pageSize: query.pageSize };
@@ -159,8 +177,28 @@ export class VisitorsService {
     tenantId: string,
     userId: string,
     input: { visitorMemberId: string; assignedToMemberId?: string; dueAt?: string; notes?: string },
+    actorBranchId?: string,
   ) {
     return runAsTenant(this.db, tenantId, async (tx) => {
+      const [visitor] = await tx
+        .select({ id: members.id })
+        .from(members)
+        .where(and(
+          eq(members.id, input.visitorMemberId),
+          eq(members.tenantId, tenantId),
+          eq(members.status, 'visitor'),
+          ...(actorBranchId ? [or(eq(members.branchId, actorBranchId), isNull(members.branchId))] : []),
+        ))
+        .limit(1);
+      if (!visitor) throw new NotFoundException('Visitor not found.');
+      if (actorBranchId && input.assignedToMemberId) {
+        const [assignee] = await tx.select({ id: members.id }).from(members).where(and(
+          eq(members.id, input.assignedToMemberId),
+          eq(members.tenantId, tenantId),
+          or(eq(members.branchId, actorBranchId), isNull(members.branchId)),
+        )).limit(1);
+        if (!assignee) throw new NotFoundException('Assignee not found in your branch.');
+      }
       const [created] = await tx
         .insert(visitorFollowups)
         .values({
@@ -176,8 +214,20 @@ export class VisitorsService {
   }
 
   /** Complete a follow-up and record the activity (audit-friendly). */
-  async completeFollowup(tenantId: string, userId: string, followupId: string, notes?: string) {
+  async completeFollowup(tenantId: string, userId: string, followupId: string, notes?: string, actorBranchId?: string) {
     return runAsTenant(this.db, tenantId, async (tx) => {
+      const [accessible] = await tx
+        .select({ id: visitorFollowups.id })
+        .from(visitorFollowups)
+        .innerJoin(members, eq(members.id, visitorFollowups.visitorMemberId))
+        .where(and(
+          eq(visitorFollowups.id, followupId),
+          eq(visitorFollowups.tenantId, tenantId),
+          ...(actorBranchId ? [or(eq(members.branchId, actorBranchId), isNull(members.branchId))] : []),
+        ))
+        .limit(1)
+        .for('update');
+      if (!accessible) throw new NotFoundException('Follow-up not found.');
       const [updated] = await tx
         .update(visitorFollowups)
         .set({ status: 'completed', completedAt: new Date() })
@@ -194,17 +244,20 @@ export class VisitorsService {
     }, userId);
   }
 
-  async services(tenantId: string, userId: string) {
+  async services(tenantId: string, userId: string, actorBranchId?: string) {
     return runAsTenant(this.db, tenantId, async (tx) => {
       return tx
         .select({ id: services.id, name: services.name })
         .from(services)
-        .where(eq(services.isActive, true));
+        .where(and(
+          eq(services.isActive, true),
+          ...(actorBranchId ? [or(eq(services.branchId, actorBranchId), isNull(services.branchId))] : []),
+        ));
     }, userId);
   }
 }
 
-async function nextVisitorNumber(tx: Parameters<Parameters<typeof runAsTenant>[2]>[0], tenantId: string): Promise<string> {
+export async function nextVisitorNumber(tx: Parameters<Parameters<typeof runAsTenant>[2]>[0], tenantId: string): Promise<string> {
   // H19 (audit 1): numbers must never come from a COUNT of current rows —
   // converting a visitor lowers the count and the next number is REUSED
   // (a unique-violation loop that permanently breaks registration). The

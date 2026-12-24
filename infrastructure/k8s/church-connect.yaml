@@ -4,7 +4,8 @@
 # Secrets are created out-of-band (never committed):
 #   kubectl create secret generic church-connect-secrets \
 #     --from-literal=DATABASE_URL=... --from-literal=DATABASE_OWNER_URL=... \
-#     --from-literal=JWT_SECRET=... --from-literal=ENCRYPTION_KEY=...
+#     --from-literal=JWT_SECRET=... --from-literal=ENCRYPTION_KEY=... \
+#     --from-literal=SMTP_URL=... --from-literal=MAIL_FROM=...
 #
 # PostgreSQL is expected as a managed service or an operator-managed
 # cluster; a StatefulSet example is included for small deployments.
@@ -34,6 +35,9 @@ stringData:
   MPESA_PASSKEY: ""
   MPESA_INITIATOR_NAME: ""
   MPESA_SECURITY_CREDENTIAL: ""
+  # Required for verification, password reset and staff invitation delivery.
+  SMTP_URL: ""
+  MAIL_FROM: "Church Connect <no-reply@churchconnect.example>"
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -44,6 +48,7 @@ data:
   NODE_ENV: "production"
   API_PORT: "4000"
   DEMO_MODE: "false"
+  APP_URL: "https://app.churchconnect.example"
   # Credentialed CORS allowlist — list every tenant web domain + the member
   # app's API domain. Comma-separated, no trailing slash.
   CORS_ALLOWED_ORIGINS: "https://app.churchconnect.example"

@@ -1,6 +1,6 @@
 import { Inject, type CanActivate, type ExecutionContext, ForbiddenException, Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { and, eq, isNull , isNotNull } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull } from 'drizzle-orm';
 import {
   type Db,
   permissions as permissionsTable,
@@ -13,6 +13,7 @@ import {
 import {
   type AuthenticatedRequest,
   type RouteScope,
+  BRANCH_SCOPED_KEY,
   ROUTE_SCOPE_KEY,
 } from '../auth.decorators';
 import { DB } from '../tokens';
@@ -99,18 +100,31 @@ export class ScopeGuard implements CanActivate {
     // H5 (audit 1): a role granted on a BRANCH (user_roles.branch_id)
     // scopes the actor to that branch. The guard surfaces it; the branch-
     // aware listings below enforce it.
-    const [branchScope] = await runWithContext(this.db, { userId: user.id, tenantId }, async (tx) =>
+    const branchRows = await runWithContext(this.db, { userId: user.id, tenantId }, async (tx) =>
       tx
         .select({ branchId: userRoles.branchId })
         .from(userRoles)
-        .where(and(eq(userRoles.tenantId, tenantId), eq(userRoles.userId, user.id), isNotNull(userRoles.branchId)))
-        .limit(1),
+        .where(and(eq(userRoles.tenantId, tenantId), eq(userRoles.userId, user.id), isNotNull(userRoles.branchId))),
     );
+    const branchIds = [...new Set(branchRows.map((row) => row.branchId).filter((id): id is string => Boolean(id)))];
+    if (branchIds.length > 1) {
+      throw new ForbiddenException('This account has roles scoped to multiple branches; ask an owner to consolidate its branch access.');
+    }
+    const branchId = branchIds[0];
+    if (branchId) {
+      const branchScopedRoute = this.reflector.getAllAndOverride<boolean>(BRANCH_SCOPED_KEY, [
+        context.getHandler(),
+        context.getClass(),
+      ]);
+      if (!branchScopedRoute) {
+        throw new ForbiddenException('This route does not enforce your branch scope.');
+      }
+    }
     request.requestContext = {
       userId: user.id,
       tenantId,
       permissions,
-      ...(branchScope?.branchId ? { branchId: branchScope.branchId } : {}),
+      ...(branchId ? { branchId } : {}),
     };
 
     // Audit round 4, N10: in production, accounts holding sensitive

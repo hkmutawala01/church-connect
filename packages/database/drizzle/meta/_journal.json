@@ -92,6 +92,13 @@
       "when": 1798189000000,
       "tag": "0012_tenant_platform",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798189100000,
+      "tag": "0013_security_remediations",
+      "breakpoints": true
     }
   ]
 }

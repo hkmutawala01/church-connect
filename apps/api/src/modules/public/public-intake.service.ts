@@ -1,5 +1,5 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import {
   type Db,
   members,
@@ -12,6 +12,7 @@ import {
   visitorRecords,
 } from '@church-connect/database';
 import { DB } from '../../common/tokens';
+import { nextVisitorNumber } from '../operations/visitors.service';
 
 /**
  * Public intake — anonymous website form submissions.
@@ -55,11 +56,7 @@ export class PublicIntakeService {
     const lastName = rest.join(' ') || ' ';
 
     return runAsTenant(this.db, tenantId, async (tx) => {
-      const [{ count }] = await tx
-        .select({ count: sql<number>`count(*)::int` })
-        .from(members)
-        .where(and(eq(members.tenantId, tenantId), eq(members.status, 'visitor')));
-      const membershipNumber = `VIS-${String(count + 1).padStart(5, '0')}`;
+      const membershipNumber = await nextVisitorNumber(tx, tenantId);
 
       const [visitor] = await tx
         .insert(members)

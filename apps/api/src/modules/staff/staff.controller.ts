@@ -102,7 +102,7 @@ export class StaffController {
     @Param('userId', new ZodValidationPipe(uuidSchema)) userId: string,
     @Body(new ZodValidationPipe(statusChangeSchema)) body: z.infer<typeof statusChangeSchema>,
   ) {
-    await this.staffService.setMembershipStatus(ctx.tenantId!, ctx.userId, userId, body);
+    await this.staffService.setMembershipStatus(ctx.tenantId!, ctx.userId, userId, body, ctx.permissions);
     return { ok: true };
   }
 
@@ -112,7 +112,7 @@ export class StaffController {
     @CurrentContext() ctx: TenantRequestContext,
     @Param('userId', new ZodValidationPipe(uuidSchema)) userId: string,
   ) {
-    await this.staffService.deactivateAccount(ctx.tenantId!, ctx.userId, userId);
+    await this.staffService.deactivateAccount(ctx.tenantId!, ctx.userId, userId, ctx.permissions);
     return { ok: true };
   }
 
@@ -166,6 +166,26 @@ export class StaffDataRequestController {
   @RequirePermissions('settings:write')
   async listRequests(@CurrentContext() ctx: TenantRequestContext) {
     return this.staffService.listDataSubjectRequests(ctx.tenantId!, ctx.userId);
+  }
+
+  /** Fulfill an export request and return its JSON export in this response. */
+  @Post(':id/export')
+  @RequirePermissions('settings:write')
+  async exportRequest(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+  ) {
+    return this.staffService.exportDataSubjectRequest(ctx.tenantId!, ctx.userId, id);
+  }
+
+  /** Anonymize a requester's church data and revoke their tenant access. */
+  @Post(':id/erase')
+  @RequirePermissions('settings:write')
+  async eraseRequest(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+  ) {
+    return this.staffService.eraseDataSubjectRequest(ctx.tenantId!, ctx.userId, id);
   }
 
   /** Process a request — completed / rejected / in_progress. */

@@ -416,6 +416,41 @@ export class AuthService {
     };
   }
 
+  /** Consume a fresh MFA proof for a high-impact action. */
+  async verifyFreshMfaCode(userId: string, code: string): Promise<void> {
+    const [user] = await this.db
+      .select({ mfaSecret: users.mfaSecret, mfaEnabledAt: users.mfaEnabledAt })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    if (!user?.mfaEnabledAt || !user.mfaSecret) {
+      throw new UnauthorizedException('Enable multi-factor authentication before changing payment settings.');
+    }
+
+    const matchedStep = verifyTotpStep(decryptContent(user.mfaSecret, this.encryptionKey), code);
+    if (matchedStep !== null) {
+      const consumed = await this.db
+        .update(users)
+        .set({ totpLastStep: String(matchedStep), updatedAt: new Date() })
+        .where(and(
+          eq(users.id, userId),
+          sql`(${users.totpLastStep} IS NULL OR ${users.totpLastStep}::bigint < ${matchedStep})`,
+        ))
+        .returning({ id: users.id });
+      if (consumed.length === 0) throw new UnauthorizedException('That MFA code was already used. Wait for the next code.');
+    } else if (!(await this.redeemBackupCode(userId, code))) {
+      throw new UnauthorizedException('Invalid MFA code.');
+    }
+
+    await this.audit.record({
+      action: 'auth.mfa_sensitive_action_verified',
+      actorId: userId,
+      resourceType: 'user',
+      resourceId: userId,
+      metadata: { action: 'mpesa_settings_change' },
+    });
+  }
+
   /** Atomically consumes a backup code; returns false when invalid/used. */
   private async redeemBackupCode(userId: string, code: string): Promise<boolean> {
     const redeemed = await this.db
@@ -803,6 +838,41 @@ export class AuthService {
         accessExpiresAt: expiresAt.toISOString(),
       },
     };
+  }
+
+  /** Mint a short-lived access token for SSR without rotating the browser's refresh token. */
+  async refreshAccess(refreshToken?: string): Promise<{ accessToken: string; accessExpiresAt: string }> {
+    if (!refreshToken) throw new UnauthorizedException('No refresh token provided.');
+    const [session] = await this.db
+      .select({ id: sessions.id, userId: sessions.userId, tenantId: sessions.tenantId, mfaVerifiedAt: sessions.mfaVerifiedAt })
+      .from(sessions)
+      .where(and(
+        eq(sessions.refreshTokenHash, hashToken(refreshToken)),
+        isNull(sessions.revokedAt),
+        sql`${sessions.expiresAt} > now()`,
+      ))
+      .limit(1);
+    if (!session) throw new UnauthorizedException('Session expired. Please sign in again.');
+
+    const [user] = await this.db
+      .select({ email: users.email, status: users.status, isPlatformUser: users.isPlatformUser, firstName: userProfiles.firstName, lastName: userProfiles.lastName })
+      .from(users)
+      .leftJoin(userProfiles, eq(userProfiles.userId, users.id))
+      .where(eq(users.id, session.userId))
+      .limit(1);
+    if (!user || user.status !== 'active') throw new UnauthorizedException('This account is not active.');
+
+    const name = [user.firstName, user.lastName].filter(Boolean).join(' ') || user.email;
+    const { token, expiresAt } = await signAccessToken({
+      sub: session.userId,
+      email: user.email,
+      name,
+      ...(session.tenantId ? { tenantId: session.tenantId } : {}),
+      ...(user.isPlatformUser ? { platform: 'on' as const } : {}),
+      ...(session.mfaVerifiedAt ? { mfaVerified: true as const } : {}),
+      sid: session.id,
+    }, this.secret);
+    return { accessToken: token, accessExpiresAt: expiresAt.toISOString() };
   }
 
   async logout(sessionId: string | null, refreshToken: string | null): Promise<void> {

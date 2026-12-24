@@ -1,4 +1,4 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, asc, count, desc, eq, ilike, isNull, or, sql } from 'drizzle-orm';
 import {
   type Db,
@@ -96,7 +96,7 @@ export class MembersService {
     }, userId);
   }
 
-  async detail(tenantId: string, userId: string, memberId: string) {
+  async detail(tenantId: string, userId: string, memberId: string, actorBranchId?: string) {
     return runAsTenant(this.db, tenantId, async (tx) => {
       const [member] = await tx
         .select({
@@ -105,7 +105,11 @@ export class MembersService {
         })
         .from(members)
         .leftJoin(branches, eq(branches.id, members.branchId))
-        .where(eq(members.id, memberId))
+        .where(and(
+          eq(members.id, memberId),
+          eq(members.tenantId, tenantId),
+          ...(actorBranchId ? [or(eq(members.branchId, actorBranchId), isNull(members.branchId))] : []),
+        ))
         .limit(1);
       if (!member) throw new NotFoundException('Member not found.');
 
@@ -152,14 +156,18 @@ export class MembersService {
       firstName: string; lastName: string; gender?: string; phone?: string; email?: string;
       address?: string; branchId?: string; status: string; joinedAt?: string; notes?: string;
     },
+    actorBranchId?: string,
   ) {
+    if (actorBranchId && input.branchId && input.branchId !== actorBranchId) {
+      throw new ForbiddenException('You can only add members to your assigned branch.');
+    }
     return runAsTenant(this.db, tenantId, async (tx) => {
       const nextNumber = await nextMembershipNumber(tx, tenantId);
       const [created] = await tx
         .insert(members)
         .values({
           tenantId,
-          branchId: input.branchId,
+          branchId: actorBranchId ?? input.branchId,
           membershipNumber: nextNumber,
           firstName: input.firstName,
           lastName: input.lastName,
@@ -189,12 +197,19 @@ export class MembersService {
     userId: string,
     memberId: string,
     input: Partial<{ firstName: string; lastName: string; gender: string; phone: string; email: string; address: string; branchId: string; status: string; joinedAt: string; notes: string }>,
+    actorBranchId?: string,
   ) {
+    if (actorBranchId && input.branchId && input.branchId !== actorBranchId) {
+      throw new ForbiddenException('You can only move members into your assigned branch.');
+    }
     return runAsTenant(this.db, tenantId, async (tx) => {
+      const branchFilter = actorBranchId
+        ? and(eq(members.id, memberId), eq(members.tenantId, tenantId), or(eq(members.branchId, actorBranchId), isNull(members.branchId)))
+        : and(eq(members.id, memberId), eq(members.tenantId, tenantId));
       const [updated] = await tx
         .update(members)
-        .set({ ...input, updatedAt: new Date() })
-        .where(and(eq(members.id, memberId), eq(members.tenantId, tenantId)))
+        .set({ ...input, ...(actorBranchId && !input.branchId ? { branchId: actorBranchId } : {}), updatedAt: new Date() })
+        .where(branchFilter)
         .returning();
       if (!updated) throw new NotFoundException('Member not found.');
       return updated;

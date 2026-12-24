@@ -184,8 +184,7 @@ export class MeService {
         .where(
           and(
             eq(prayerRequests.tenantId, tenantId),
-            sql`(${prayerRequests.submittedByMemberId} = ${memberId} OR ${prayerRequests.isAnonymous} = false)`,
-            eq(prayerRequests.visibility, 'members'),
+            eq(prayerRequests.submittedByMemberId, memberId),
           ),
         )
         .orderBy(desc(prayerRequests.createdAt))

@@ -35,6 +35,7 @@ import {
   type DbOrTx,
   donations,
   funds,
+  members,
   paymentCallbacks,
   paymentReversals,
   paymentTransactions,
@@ -53,7 +54,6 @@ const MPESA_MIN_MINOR = 100; // KES 1.00
 const MPESA_MAX_MINOR = 70_000_000; // KES 700,000 (Daraja per-transaction ceiling)
 
 export interface InitiateMpesaInput {
-  memberId?: string;
   fundId: string;
   amount: string;
   phone: string;
@@ -140,6 +140,16 @@ export class MpesaService {
     const requestedAmount = fromMinorUnits(requestedMinor);
     const donationDate = new Date().toISOString().slice(0, 10);
 
+    // Resolve the giving identity from the authenticated account. A client
+    // cannot choose a different member or create an unlinked gift.
+    const [member] = await runAsTenant(this.db, tenantId, async (tx) =>
+      tx.select({ id: members.id })
+        .from(members)
+        .where(and(eq(members.tenantId, tenantId), eq(members.userId, userId)))
+        .limit(1),
+    userId);
+    if (!member) throw new BadRequestException('Link this account to a church member record before giving.');
+
     // Resolve the fund (and its income account) before anything is written.
     const fund = await runAsTenant(this.db, tenantId, async (tx) => {
       const [row] = await tx
@@ -192,7 +202,7 @@ export class MpesaService {
         .insert(donations)
         .values({
           tenantId,
-          memberId: input.memberId,
+          memberId: member.id,
           fundId: fund.id,
           amount,
           channel: 'mobile_money',
@@ -242,6 +252,13 @@ export class MpesaService {
 
   /** Poll endpoint for the member app. */
   async status(tenantId: string, userId: string, paymentId: string) {
+    const [member] = await runAsTenant(this.db, tenantId, async (tx) =>
+      tx.select({ id: members.id })
+        .from(members)
+        .where(and(eq(members.tenantId, tenantId), eq(members.userId, userId)))
+        .limit(1),
+    userId);
+    if (!member) throw new NotFoundException('Payment not found.');
     return runAsTenant(this.db, tenantId, async (tx) => {
       const [row] = await tx
         .select({
@@ -258,7 +275,11 @@ export class MpesaService {
         .from(paymentTransactions)
         .innerJoin(donations, eq(donations.id, paymentTransactions.donationId))
         .innerJoin(funds, eq(funds.id, donations.fundId))
-        .where(and(eq(paymentTransactions.id, paymentId), eq(paymentTransactions.tenantId, tenantId)))
+        .where(and(
+          eq(paymentTransactions.id, paymentId),
+          eq(paymentTransactions.tenantId, tenantId),
+          eq(donations.memberId, member.id),
+        ))
         .limit(1);
       if (!row) throw new NotFoundException('Payment not found.');
       return row;
@@ -575,7 +596,7 @@ export class MpesaService {
    * state through the callback endpoint itself.
    */
   async reconcile(tenantId: string, userId: string): Promise<{ mode: string; checked: number; completed: number; failed: number; stillPending: number }> {
-    this.assertMoneySafe();
+    await this.assertMoneySafe(tenantId);
     const stale = await runAsTenant(this.db, tenantId, async (tx) => {
       const cutoff = new Date(Date.now() - 3 * 60 * 1000);
       return tx
@@ -611,23 +632,32 @@ export class MpesaService {
       try {
         const query = await (await this.clientFor(tenantId))!.stkQuery(payment.providerRef);
         if (query.resultCode === '0') {
-          await runAsTenant(this.db, tenantId, async (tx) => {
+          const didComplete = await runAsTenant(this.db, tenantId, async (tx) => {
             const [fresh] = await tx
               .select({ status: paymentTransactions.status })
               .from(paymentTransactions)
               .where(eq(paymentTransactions.id, payment.id))
-              .limit(1);
-            if (fresh?.status !== 'initiated' || !payment.donationId) return;
+              .limit(1)
+              .for('update');
+            if (fresh?.status !== 'initiated' || !payment.donationId) return false;
             await this.completePayment(tx, tenantId, payment.id, payment.donationId, query.mpesaReceiptNumber, 'provider_query');
+            return true;
           });
-          completed += 1;
+          if (didComplete) completed += 1;
         } else if (query.resultCode === '1032' || query.resultCode === '1037' || query.resultCode === '2001') {
           // Cancelled by user / timeout / insufficient funds → failed.
-          await runAsTenant(this.db, tenantId, async (tx) => {
-            if (!payment.donationId) return;
+          const didFail = await runAsTenant(this.db, tenantId, async (tx) => {
+            const [fresh] = await tx
+              .select({ status: paymentTransactions.status })
+              .from(paymentTransactions)
+              .where(eq(paymentTransactions.id, payment.id))
+              .limit(1)
+              .for('update');
+            if (fresh?.status !== 'initiated' || !payment.donationId) return false;
             await this.finalise(tx, payment.id, payment.donationId, 'failed', { reason: query.resultDesc });
+            return true;
           });
-          failed += 1;
+          if (didFail) failed += 1;
         } else {
           stillPending += 1;
         }

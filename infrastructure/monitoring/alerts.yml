@@ -18,7 +18,7 @@ groups:
           description: "The API has been unreachable for 2 minutes. Consult the runbook: restore service first, then investigate pods."
 
       - alert: ApiHighErrorRate
-        expr: rate(http_requests_total{status="5xx"}[5m]) / rate(http_requests_total[5m]) > 0.02
+        expr: sum(rate(http_requests_total{status="5xx"}[5m])) / sum(rate(http_requests_total[5m])) > 0.02
         for: 10m
         labels: { severity: warning }
         annotations:

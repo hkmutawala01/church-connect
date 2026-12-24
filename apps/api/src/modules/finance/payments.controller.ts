@@ -1,4 +1,4 @@
-import { Body, Controller, ForbiddenException, Get, HttpCode, Param, Post, Req, ServiceUnavailableException } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, HttpCode, HttpException, HttpStatus, Param, Post, Req, ServiceUnavailableException } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { z } from 'zod';
@@ -56,9 +56,16 @@ export class PaymentsController {
   @HttpCode(202)
   @Post('me/giving/mpesa')
   async initiate(
+    @Req() req: Request,
     @CurrentContext() ctx: TenantRequestContext,
     @Body(new ZodValidationPipe(mpesaInitiateSchema)) body: { fundId: string; amount: string; phone: string; notes?: string },
   ) {
+    if (
+      !(await this.rateLimit.consume({ key: `mpesa-init-user:${ctx.userId}`, limit: 5, windowMs: 10 * 60 * 1000 })).allowed ||
+      !(await this.rateLimit.consume({ key: `mpesa-init-ip:${clientIpOf(req)}`, limit: 20, windowMs: 10 * 60 * 1000 })).allowed
+    ) {
+      throw new HttpException('Too many M-Pesa payment attempts. Please wait before trying again.', HttpStatus.TOO_MANY_REQUESTS);
+    }
     return this.mpesaService.initiate(ctx.tenantId!, ctx.userId, {
       fundId: body.fundId,
       amount: body.amount,

@@ -1,4 +1,5 @@
 import { Body, Controller, Get, HttpCode, HttpException, HttpStatus, Inject, Post, Req, Res } from '@nestjs/common';
+import { createHash } from 'node:crypto';
 import { ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import {
@@ -71,6 +72,11 @@ export class AuthController {
     @Body(new ZodValidationPipe(registerSchema)) body: { email: string; password: string; firstName: string; lastName: string; phone?: string },
   ) {
     if (!(await this.rateLimit.consume({ key: `auth:register:${clientIpOf(req)}`, limit: 5, windowMs: 60 * 60 * 1000 })).allowed) {
+      throw rateLimited();
+    }
+    const normalizedEmail = body.email.trim().toLowerCase();
+    const emailKey = createHash('sha256').update(normalizedEmail).digest('hex');
+    if (!(await this.rateLimit.consume({ key: `auth:register-email:${emailKey}`, limit: 3, windowMs: 24 * 60 * 60 * 1000 })).allowed) {
       throw rateLimited();
     }
     // Audit round 3, H6: no session is issued here — the account starts
@@ -228,6 +234,7 @@ export class AuthController {
     @CurrentUser() user: AuthenticatedUser,
     @Body(new ZodValidationPipe(mfaActivateSchema)) body: { code: string },
   ) {
+    if (!(await this.rateLimit.consume({ key: `auth:mfa-activate:${user.id}`, limit: 5, windowMs: 5 * 60 * 1000 })).allowed) throw rateLimited();
     return this.authService.mfaActivate(user.id, user.email, body.code);
   }
 
@@ -237,6 +244,7 @@ export class AuthController {
     @CurrentUser() user: AuthenticatedUser,
     @Body(new ZodValidationPipe(mfaDisableSchema)) body: { password: string; code: string },
   ) {
+    if (!(await this.rateLimit.consume({ key: `auth:mfa-disable:${user.id}`, limit: 5, windowMs: 5 * 60 * 1000 })).allowed) throw rateLimited();
     await this.authService.mfaDisable(user.id, user.email, body);
     return { ok: true };
   }
@@ -247,6 +255,7 @@ export class AuthController {
     @CurrentUser() user: AuthenticatedUser,
     @Body(new ZodValidationPipe(mfaRegenerateBackupCodesSchema)) body: { password: string },
   ) {
+    if (!(await this.rateLimit.consume({ key: `auth:mfa-backup:${user.id}`, limit: 5, windowMs: 5 * 60 * 1000 })).allowed) throw rateLimited();
     return this.authService.mfaRegenerateBackupCodes(user.id, user.email, body.password);
   }
 
@@ -268,6 +277,21 @@ export class AuthController {
     });
     this.setCookies(res, result.tokens);
     return result;
+  }
+
+  /** Server-rendered pages refresh access only; the browser refresh token stays single-use. */
+  @Public()
+  @HttpCode(200)
+  @Post('refresh-access')
+  async refreshAccess(
+    @Req() req: Request,
+    @Body(new ZodValidationPipe(refreshSchema)) body: { refreshToken?: string },
+  ) {
+    if (!(await this.rateLimit.consume({ key: `auth:ssr-refresh:${clientIpOf(req)}`, limit: 180, windowMs: 10 * 60 * 1000 })).allowed) {
+      throw rateLimited();
+    }
+    const cookieToken = (req.cookies as Record<string, string> | undefined)?.[REFRESH_COOKIE];
+    return this.authService.refreshAccess(body.refreshToken ?? cookieToken);
   }
 
   @HttpCode(200)

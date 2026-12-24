@@ -26,6 +26,7 @@ import {
 import { tenants } from './platform';
 import { members } from './people';
 import { ministries } from './operations';
+import { users } from './identity';
 
 // ── Funds & giving ────────────────────────────────────────────────────────
 
@@ -330,6 +331,7 @@ export const expenses = pgTable(
       .notNull()
       .references(() => tenants.id, { onDelete: 'cascade' }),
     requestedByMemberId: uuid('requested_by_member_id'),
+    requestedByUserId: uuid('requested_by_user_id').references(() => users.id, { onDelete: 'set null' }),
     title: text('title').notNull(),
     amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
     category: text('category').notNull().default('general'),
@@ -342,6 +344,7 @@ export const expenses = pgTable(
   },
   (t) => [
     index('expenses_tenant_status_idx').on(t.tenantId, t.status),
+    index('expenses_tenant_requester_user_idx').on(t.tenantId, t.requestedByUserId),
     foreignKey({ columns: [t.requestedByMemberId, t.tenantId], foreignColumns: [members.id, members.tenantId], name: 'expenses_requester_fk' }),
   ],
 );

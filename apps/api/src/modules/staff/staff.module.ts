@@ -6,7 +6,9 @@ import { StaffService } from './staff.service';
 @Module({
   controllers: [
     // H9: DSAR processing routes.
-    StaffDataRequestController,StaffController],
+    StaffDataRequestController,
+    StaffController,
+  ],
   providers: [StaffService],
 })
 export class StaffModule {}

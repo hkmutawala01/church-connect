@@ -383,8 +383,11 @@ export class CareService {
         .from(welfareDisbursements)
         .where(and(eq(welfareDisbursements.tenantId, tenantId), eq(welfareDisbursements.caseId, caseId)));
       const already = toMinorUnits(alreadyRow[0]?.total ?? '0');
-      const limit = welfareCase.requestedAmount ? toMinorUnits(welfareCase.requestedAmount) : null;
-      if (limit !== null && already + toMinorUnits(amount) > limit) {
+      if (!welfareCase.requestedAmount) {
+        throw new BadRequestException('Set a requested amount on this welfare case before disbursing funds.');
+      }
+      const limit = toMinorUnits(welfareCase.requestedAmount);
+      if (already + toMinorUnits(amount) > limit) {
         throw new BadRequestException(
           `Disbursement rejected: the case requested ${fromMinorUnits(limit)}, and ${fromMinorUnits(already)} has already been disbursed.`,
         );

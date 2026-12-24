@@ -95,6 +95,15 @@ export class PlatformController {
     return this.platformService.offboardTenant(id, body.confirmSlug, user.id, user.email);
   }
 
+  @Post('tenants/:id/restore')
+  @RequirePermissions('platform:tenants:write')
+  async restoreOffboarded(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+  ) {
+    return this.platformService.restoreOffboardedTenant(id, user.id, user.email);
+  }
+
   @Get('plans')
   @RequirePermissions('platform:plans:read')
   async plans() {

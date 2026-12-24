@@ -4,10 +4,9 @@ import { z } from 'zod';
 import {
  followupCreateSchema,
  paginationSchema,
- searchSchema,
  visitorCreateSchema,
  uuidSchema} from '@church-connect/validation';
-import { CurrentContext, RequirePermissions } from '../../common/auth.decorators';
+import { BranchScoped, CurrentContext, RequirePermissions } from '../../common/auth.decorators';
 import type { TenantRequestContext } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
 import { VisitorsService } from './visitors.service';
@@ -16,6 +15,7 @@ import { VisitorsService } from './visitors.service';
 const followupCompleteSchema = z.object({
   notes: z.string().trim().max(4000).optional(),
 });
+const followupListSchema = paginationSchema.extend({ status: z.enum(['pending', 'completed', 'cancelled']).optional() });
 
 @ApiTags('visitors')
 @Controller('visitors')
@@ -23,6 +23,7 @@ export class VisitorsController {
   constructor(private readonly visitorsService: VisitorsService) {}
 
   @Get()
+  @BranchScoped()
   @RequirePermissions('visitors:read')
   async list(
     @CurrentContext() ctx: TenantRequestContext,
@@ -40,49 +41,54 @@ export class VisitorsController {
   }
 
   @Get('followups')
+  @BranchScoped()
   @RequirePermissions('visitors:read')
   async followups(
     @CurrentContext() ctx: TenantRequestContext,
-    @Query('status') status?: string,
+    @Query(new ZodValidationPipe(followupListSchema)) query: { status?: string },
   ) {
     return this.visitorsService.followups(ctx.tenantId!, ctx.userId, {
       page: 1,
       pageSize: 100,
-      status,
-    });
+      status: query.status,
+    }, ctx.branchId);
   }
 
   @Get('services')
+  @BranchScoped()
   @RequirePermissions('visitors:read')
   async services(@CurrentContext() ctx: TenantRequestContext) {
-    return { items: await this.visitorsService.services(ctx.tenantId!, ctx.userId) };
+    return { items: await this.visitorsService.services(ctx.tenantId!, ctx.userId, ctx.branchId) };
   }
 
   @Post()
+  @BranchScoped()
   @RequirePermissions('visitors:write')
   async recordVisit(
     @CurrentContext() ctx: TenantRequestContext,
     @Body(new ZodValidationPipe(visitorCreateSchema)) body: Record<string, unknown>,
   ) {
-    return this.visitorsService.recordVisit(ctx.tenantId!, ctx.userId, body as never);
+    return this.visitorsService.recordVisit(ctx.tenantId!, ctx.userId, body as never, ctx.branchId);
   }
 
   @Post('followups')
+  @BranchScoped()
   @RequirePermissions('visitors:write')
   async createFollowup(
     @CurrentContext() ctx: TenantRequestContext,
     @Body(new ZodValidationPipe(followupCreateSchema)) body: Record<string, unknown>,
   ) {
-    return this.visitorsService.createFollowup(ctx.tenantId!, ctx.userId, body as never);
+    return this.visitorsService.createFollowup(ctx.tenantId!, ctx.userId, body as never, ctx.branchId);
   }
 
   @Patch('followups/:id/complete')
+  @BranchScoped()
   @RequirePermissions('visitors:write')
   async completeFollowup(
     @CurrentContext() ctx: TenantRequestContext,
     @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(followupCompleteSchema)) body: { notes?: string },
   ) {
-    return this.visitorsService.completeFollowup(ctx.tenantId!, ctx.userId, id, body?.notes);
+    return this.visitorsService.completeFollowup(ctx.tenantId!, ctx.userId, id, body?.notes, ctx.branchId);
   }
 }

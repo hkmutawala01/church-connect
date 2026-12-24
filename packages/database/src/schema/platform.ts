@@ -220,6 +220,8 @@ export const tenantMpesaSettings = pgTable('tenant_mpesa_settings', {
   consumerKeyEncrypted: text('consumer_key_encrypted').notNull(),
   consumerSecretEncrypted: text('consumer_secret_encrypted').notNull(),
   passkeyEncrypted: text('passkey_encrypted').notNull(),
+  initiatorNameEncrypted: text('initiator_name_encrypted'),
+  securityCredentialEncrypted: text('security_credential_encrypted'),
   shortcode: text('shortcode').notNull(),
   callbackBaseUrl: text('callback_base_url').notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),

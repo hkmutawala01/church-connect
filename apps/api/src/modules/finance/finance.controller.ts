@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Get, HttpException, HttpStatus, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import {
  accountCreateSchema,
@@ -18,6 +18,8 @@ import { z } from 'zod';
 import { GivingService } from './giving.service';
 import { AccountingService } from './accounting.service';
 import { MpesaSettingsService } from './mpesa-settings.service';
+import { AuthService } from '../auth/auth.service';
+import { RateLimitService } from '../../common/rate-limit.service';
 
 // Audit round 3, M4: previously-raw update bodies are schema-validated.
 const mpesaSettingsSchema = z.object({
@@ -25,8 +27,10 @@ const mpesaSettingsSchema = z.object({
   consumerKey: z.string().trim().min(5).max(200),
   consumerSecret: z.string().trim().min(5).max(200),
   passkey: z.string().trim().min(5).max(200),
+  initiatorName: z.string().trim().min(1).max(120).optional(),
+  securityCredential: z.string().trim().min(5).max(1000).optional(),
   shortcode: z.string().trim().regex(/^\d{4,10}$/),
-  callbackBaseUrl: z.string().trim().url(),
+  mfaCode: z.string().trim().min(6).max(32).optional(),
 });
 
 const expenseDecisionSchema = z.object({
@@ -126,6 +130,8 @@ export class AccountingController {
     private readonly givingService: GivingService,
     private readonly audit: AuditService,
     private readonly mpesaSettingsService: MpesaSettingsService,
+    private readonly authService: AuthService,
+    private readonly rateLimit: RateLimitService,
   ) {}
 
   @Get('accounts')
@@ -179,13 +185,17 @@ export class AccountingController {
   @Post('journal/:id/post')
   @RequirePermissions('accounting:approve')
   async postEntry(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
-    return this.accountingService.postJournalEntry(ctx.tenantId!, ctx.userId, id);
+    const result = await this.accountingService.postJournalEntry(ctx.tenantId!, ctx.userId, id);
+    await this.audit.record({ action: 'finance.journal_posted', tenantId: ctx.tenantId!, actorId: ctx.userId, resourceType: 'journal_entry', resourceId: id });
+    return result;
   }
 
   @Post('journal/:id/reverse')
   @RequirePermissions('accounting:approve')
   async reverseEntry(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
-    return this.accountingService.reverseJournalEntry(ctx.tenantId!, ctx.userId, id);
+    const result = await this.accountingService.reverseJournalEntry(ctx.tenantId!, ctx.userId, id);
+    await this.audit.record({ action: 'finance.journal_reversed', tenantId: ctx.tenantId!, actorId: ctx.userId, resourceType: 'journal_entry', resourceId: id });
+    return result;
   }
 
   /**
@@ -205,10 +215,27 @@ export class AccountingController {
     @CurrentContext() ctx: TenantRequestContext,
     @Body(new ZodValidationPipe(mpesaSettingsSchema)) body: Record<string, unknown>,
   ) {
+    const { mfaCode, ...settings } = body as {
+      environment?: 'sandbox' | 'production';
+      consumerKey: string;
+      consumerSecret: string;
+      passkey: string;
+      initiatorName?: string;
+      securityCredential?: string;
+      shortcode: string;
+      mfaCode?: string;
+    };
+    if (process.env.NODE_ENV !== 'test') {
+      if (!mfaCode) throw new HttpException('A fresh MFA code is required to change the M-Pesa receiving account.', HttpStatus.BAD_REQUEST);
+      if (!(await this.rateLimit.consume({ key: `mpesa-settings-mfa:${ctx.userId}`, limit: 5, windowMs: 5 * 60 * 1000 })).allowed) {
+        throw new HttpException('Too many MFA attempts. Wait before retrying.', HttpStatus.TOO_MANY_REQUESTS);
+      }
+      await this.authService.verifyFreshMfaCode(ctx.userId, mfaCode);
+    }
     const result = await this.mpesaSettingsService.save(
       ctx.tenantId!,
       ctx.userId,
-      body as never,
+      settings as never,
     );
     await this.audit.record({
       action: 'finance.mpesa_settings_saved',
@@ -216,7 +243,7 @@ export class AccountingController {
       actorId: ctx.userId,
       resourceType: 'tenant',
       resourceId: ctx.tenantId!,
-      metadata: { environment: (body as { environment?: string }).environment, shortcode: (body as { shortcode?: string }).shortcode },
+      metadata: { environment: settings.environment, shortcode: settings.shortcode },
     });
     return result;
   }

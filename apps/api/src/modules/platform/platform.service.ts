@@ -20,12 +20,14 @@ import {
   tenants,
   authActionTokens,
   tenantMemberships,
+  userProfiles,
   users,
 } from '@church-connect/database';
 import { DB } from '../../common/tokens';
-import { generateOpaqueToken, hashToken } from '@church-connect/auth';
+import { DEVELOPMENT_ENCRYPTION_KEY, decryptContent, generateOpaqueToken, hashToken } from '@church-connect/auth';
 import { MailService } from '../../common/mail.service';
 import { AuditService } from '../../common/audit.service';
+import { readMediaFile } from '../digital/storage';
 
 /**
  * Platform console data. Everything here runs under the PLATFORM context:
@@ -558,6 +560,13 @@ export class PlatformService {
         'The owner authorisation code is invalid, expired or already used. Request a new export.',
       );
     }
+    const [ownerMembership] = await runAsTenant(this.db, tenantId, async (tx) =>
+      tx.select({ isOwner: tenantMemberships.isOwner })
+        .from(tenantMemberships)
+        .where(and(eq(tenantMemberships.tenantId, tenantId), eq(tenantMemberships.userId, tokenRow.userId)))
+        .limit(1),
+    tokenRow.userId);
+    if (!ownerMembership?.isOwner) throw new UnauthorizedException('The export code was not issued to this church owner.');
 
     const registry = await runAsPlatform(this.db, async (tx) => {
       const tenant = await this.getTenantOrThrow(tx, tenantId);
@@ -572,11 +581,9 @@ export class PlatformService {
       return { tenant, branding: branding ?? null, settings: settings ?? null, domains: domainRows, subscription: planRows[0] ?? null };
     });
 
-    // C3: the export contains EVERY tenant table's real records —
-    // introspected so new tables are included automatically. Confidential
-    // content columns (pastoral/safeguarding notes) are stored
-    // ENCRYPTED; they are exported as stored (ciphertext) so the export is
-    // safe at rest and the owner's key can open it.
+    // C3: export every tenant table plus safe account fields and media files.
+    // Login hashes, MFA secrets, sessions and provider credentials are never
+    // included in the tenant portability export.
     const tables = await runAsTenant(this.db, tenantId, async (tx) => {
       const list = await tx.execute<{ table_name: string }>(sql`
         SELECT table_name FROM information_schema.tables
@@ -594,6 +601,58 @@ export class PlatformService {
       return result;
     });
 
+    // Daraja credentials remain usable even when encrypted; portability
+    // exports include account settings but never credential material.
+    const darajaSecretColumns = new Set([
+      'consumer_key_encrypted',
+      'consumer_secret_encrypted',
+      'passkey_encrypted',
+      'initiator_name_encrypted',
+      'security_credential_encrypted',
+    ]);
+    tables.tenant_mpesa_settings = (tables.tenant_mpesa_settings ?? []).map((value) =>
+      Object.fromEntries(Object.entries(value as Record<string, unknown>).filter(([key]) => !darajaSecretColumns.has(key))),
+    );
+
+    const accounts = await runAsTenant(this.db, tenantId, async (tx) =>
+      tx
+        .select({
+          userId: users.id,
+          email: users.email,
+          phone: users.phone,
+          status: users.status,
+          emailVerifiedAt: users.emailVerifiedAt,
+          createdAt: users.createdAt,
+          firstName: userProfiles.firstName,
+          lastName: userProfiles.lastName,
+          displayName: userProfiles.displayName,
+        })
+        .from(tenantMemberships)
+        .innerJoin(users, eq(users.id, tenantMemberships.userId))
+        .leftJoin(userProfiles, eq(userProfiles.userId, users.id))
+        .where(eq(tenantMemberships.tenantId, tenantId)),
+    tokenRow.userId);
+
+    const encryptionKey = process.env.ENCRYPTION_KEY ?? DEVELOPMENT_ENCRYPTION_KEY;
+    tables.pastoral_case_notes = (tables.pastoral_case_notes ?? []).map((value) => {
+      const row = value as Record<string, unknown>;
+      const { encrypted_content, ...rest } = row;
+      return { ...rest, content: typeof encrypted_content === 'string' ? decryptContent(encrypted_content, encryptionKey) : null };
+    });
+    tables.safeguarding_incidents = (tables.safeguarding_incidents ?? []).map((value) => {
+      const row = value as Record<string, unknown>;
+      const { encrypted_description, ...rest } = row;
+      return { ...rest, description: typeof encrypted_description === 'string' ? decryptContent(encrypted_description, encryptionKey) : null };
+    });
+    const files = (tables.media_assets ?? []).map((value) => {
+      const row = value as Record<string, unknown>;
+      try {
+        return { ...row, contentBase64: readMediaFile(String(row.storage_key ?? '')).toString('base64') };
+      } catch {
+        return { ...row, contentBase64: null, contentUnavailable: true };
+      }
+    });
+
     await this.audit.record({
       action: 'tenant.export',
       tenantId,
@@ -609,10 +668,11 @@ export class PlatformService {
     );
     return {
       exportedAt: new Date().toISOString(),
-      format: 'church-connect/tenant-export/2',
-      registry,
+      format: 'church-connect/tenant-export/3',
+      registry: { ...registry, accounts },
       counts,
       tables,
+      files,
     };
   }
 
@@ -649,6 +709,32 @@ export class PlatformService {
         .where(eq(tenants.id, tenantId));
     });
     return { ok: true, offboarded: tenant.slug, purgeNotBefore: purgeNotBefore.toISOString() };
+  }
+
+  /** Restore access and clear the purge deadline during the 30-day window. */
+  async restoreOffboardedTenant(tenantId: string, actorId: string, actorEmail: string) {
+    const restored = await runAsPlatform(this.db, async (tx) => {
+      const tenant = await this.getTenantOrThrow(tx, tenantId);
+      if (tenant.status !== 'offboarded' || !tenant.purgeNotBefore || tenant.purgeNotBefore.getTime() <= Date.now()) {
+        throw new BadRequestException('This church is outside the recovery window or is not offboarded.');
+      }
+      const [row] = await tx
+        .update(tenants)
+        .set({ status: 'active', offboardedAt: null, purgeNotBefore: null, updatedAt: new Date() })
+        .where(eq(tenants.id, tenantId))
+        .returning({ id: tenants.id, name: tenants.name, slug: tenants.slug, status: tenants.status });
+      return row;
+    });
+    await this.audit.record({
+      action: 'tenant.offboarding_restored',
+      tenantId,
+      actorId,
+      actorEmail,
+      resourceType: 'tenant',
+      resourceId: tenantId,
+      metadata: { status: 'active' },
+    });
+    return restored;
   }
 
   /** Platform-wide audit feed (append-only). */

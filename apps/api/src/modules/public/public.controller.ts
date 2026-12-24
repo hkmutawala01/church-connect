@@ -1,6 +1,7 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, HttpException, Param, Post, Req } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
+import { slugField } from '@church-connect/validation';
 import type { Request } from 'express';
 import { Public } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
@@ -41,28 +42,28 @@ export class PublicController {
   /** Everything the public website needs to render a church's site. */
   @Public()
   @Get('tenant/:slug')
-  async tenant(@Param('slug') slug: string) {
+  async tenant(@Param('slug', new ZodValidationPipe(slugField)) slug: string) {
     return this.tenantService.getTenantBySlug(slug);
   }
 
   /** Published sermon archive for the public website. */
   @Public()
   @Get('tenant/:slug/sermons')
-  async sermons(@Param('slug') slug: string) {
+  async sermons(@Param('slug', new ZodValidationPipe(slugField)) slug: string) {
     return this.tenantService.listPublicSermons(slug);
   }
 
   /** Upcoming public events for the public website. */
   @Public()
   @Get('tenant/:slug/events')
-  async events(@Param('slug') slug: string) {
+  async events(@Param('slug', new ZodValidationPipe(slugField)) slug: string) {
     return this.tenantService.listPublicEvents(slug);
   }
 
   /** Active ministries for the public website. */
   @Public()
   @Get('tenant/:slug/ministries')
-  async ministries(@Param('slug') slug: string) {
+  async ministries(@Param('slug', new ZodValidationPipe(slugField)) slug: string) {
     return this.intakeService.listPublicMinistries(slug);
   }
 
@@ -74,7 +75,7 @@ export class PublicController {
   @Post('tenant/:slug/visitor-registration')
   @HttpCode(HttpStatus.CREATED)
   async registerVisitor(
-    @Param('slug') slug: string,
+    @Param('slug', new ZodValidationPipe(slugField)) slug: string,
     @Body(new ZodValidationPipe(visitorRegistrationSchema)) body: Record<string, unknown>,
     @Req() req: Request,
   ) {
@@ -97,7 +98,7 @@ export class PublicController {
   @Post('tenant/:slug/prayer-requests')
   @HttpCode(HttpStatus.CREATED)
   async submitPrayerRequest(
-    @Param('slug') slug: string,
+    @Param('slug', new ZodValidationPipe(slugField)) slug: string,
     @Body(new ZodValidationPipe(prayerRequestSchema)) body: Record<string, unknown>,
     @Req() req: Request,
   ) {

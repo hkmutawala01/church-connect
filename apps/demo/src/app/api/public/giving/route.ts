@@ -1,13 +1,12 @@
 import { NextResponse } from "next/server";
-import { getDB } from "@/lib/db";
 import { handle, readJson, asString, asInt } from "@/lib/api";
+import { randomUUID } from "node:crypto";
 
 export const runtime = "nodejs";
 
 /**
- * Public giving endpoint. Simulates an M-Pesa STK-push flow:
- * creates a pending donation, then completes it (the payment provider
- * interface is stubbed in this demo environment).
+ * Demo-only giving preview. It never creates a donation or claims to contact
+ * M-Pesa; production giving is handled by the API payment integration.
  */
 export async function POST(req: Request) {
   return handle(async () => {
@@ -33,32 +32,15 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Unsupported payment channel" }, { status: 400 });
     }
 
-    const db = getDB();
-    const tenant = db.prepare("SELECT id FROM tenants WHERE slug = 'hkm'").get() as { id: number } | undefined;
-    if (!tenant) throw new Error("Public tenant not configured");
-
-    const fund = db
-      .prepare("SELECT id FROM funds WHERE tenant_id = ? AND name = ?")
-      .get(tenant.id, fundName) as { id: number } | undefined;
-    if (!fund) return NextResponse.json({ error: "Unknown fund selected" }, { status: 400 });
-
-    const reference = `${channel === "mpesa" ? "MPESA" : "CARD"}-${Math.floor(100000 + Math.random() * 900000)}`;
-    db.prepare(
-      "INSERT INTO donations (tenant_id, member_id, fund_id, amount, channel, reference, status, donated_at) VALUES (?,NULL,?,?,?,?,?,datetime('now'))"
-    ).run(tenant.id, fund.id, amount, channel, reference, "completed");
-
-    db.prepare("INSERT INTO audit_log (tenant_id, action, entity, detail) VALUES (?,?,?,?)")
-      .run(tenant.id, "public_donation", "donations", `${donorName} gave ${amount} KES via ${channel}`);
+    const reference = `DEMO-${randomUUID()}`;
 
     return NextResponse.json({
       ok: true,
-      message:
-        channel === "mpesa"
-          ? `M-Pesa request sent to ${phone}. Enter your PIN to confirm — thank you ${donorName}!`
-          : `Card payment confirmed — thank you ${donorName}!`,
+      simulation: true,
+      message: `Demo only: no payment was initiated and no money moved. Thank you for previewing giving, ${donorName}.`,
       reference,
       amount,
       fund: fundName,
-    });
+    }, { status: 202 });
   });
 }

@@ -1,12 +1,13 @@
 import {
   ConflictException,
+  BadRequestException,
   ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { and, desc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import {
   generateOpaqueToken,
   hashPassword,
@@ -17,7 +18,26 @@ import {
 import {
   type Db,
   invitations,
+  members,
   permissions as permissionsTable,
+  donations,
+  expenses,
+  attendanceRecords,
+  eventRegistrations,
+  familyMembers,
+  groupMembers,
+  ministryMembers,
+  memberReadingProgress,
+  membershipEvents,
+  notifications,
+  paymentTransactions,
+  prayerRequests,
+  pledges,
+  receipts,
+  visitorFollowups,
+  visitorRecords,
+  volunteerAssignments,
+  volunteers,
   rolePermissions,
   roles,
   runAsTenant,
@@ -536,10 +556,12 @@ export class StaffService {
     actorId: string,
     targetUserId: string,
     input: { status: 'active' | 'suspended' },
+    actorPermissions: Set<string>,
   ): Promise<void> {
     if (actorId === targetUserId && input.status === 'suspended') {
       throw new ForbiddenException('You cannot suspend your own membership.');
     }
+    await this.assertTargetPermissionsWithinActorScope(tenantId, actorId, targetUserId, actorPermissions);
     const updated = await runAsTenant(this.db, tenantId, async (tx) =>
       tx
         .update(tenantMemberships)
@@ -582,7 +604,7 @@ export class StaffService {
    * the ACCOUNT itself is untouched, so one church's decision never locks a
    * person out of their other churches. Owner memberships are protected.
    */
-  async deactivateAccount(tenantId: string, actorId: string, targetUserId: string): Promise<void> {
+  async deactivateAccount(tenantId: string, actorId: string, targetUserId: string, actorPermissions: Set<string>): Promise<void> {
     if (targetUserId === actorId) {
       throw new ForbiddenException('You cannot remove your own membership — transfer ownership first.');
     }
@@ -596,6 +618,7 @@ export class StaffService {
     });
     if (!target) throw new NotFoundException('Staff member not found.');
     if (target.isOwner) throw new ForbiddenException('Owner memberships cannot be removed through staff management.');
+    await this.assertTargetPermissionsWithinActorScope(tenantId, actorId, targetUserId, actorPermissions);
 
     await runAsTenant(this.db, tenantId, async (tx) => {
       await tx
@@ -623,6 +646,26 @@ export class StaffService {
     });
   }
 
+  private async assertTargetPermissionsWithinActorScope(
+    tenantId: string,
+    actorId: string,
+    targetUserId: string,
+    actorPermissions: Set<string>,
+  ): Promise<void> {
+    const targetPermissions = await runWithContext(this.db, { userId: actorId, tenantId }, async (tx) =>
+      tx
+        .selectDistinct({ key: permKeys.key })
+        .from(userRoles)
+        .innerJoin(rolesTable, eq(rolesTable.id, userRoles.roleId))
+        .innerJoin(rolePermJoin, eq(rolePermJoin.roleId, rolesTable.id))
+        .innerJoin(permKeys, eq(permKeys.id, rolePermJoin.permissionId))
+        .where(and(eq(userRoles.tenantId, tenantId), eq(userRoles.userId, targetUserId))),
+    );
+    if (targetPermissions.some(({ key }) => !actorPermissions.has(key))) {
+      throw new ForbiddenException('Another owner or administrator must manage a staff member with broader permissions.');
+    }
+  }
+
   /** The tenant's role catalog (for pickers + validation). */
   async listRoles(tenantId: string, userId: string) {
     return runAsTenant(this.db, tenantId, async (tx) =>
@@ -641,22 +684,304 @@ export class StaffService {
       const rows = await tx
         .select({
           id: dataSubjectRequests.id,
+          userId: dataSubjectRequests.userId,
           requestType: dataSubjectRequests.requestType,
           status: dataSubjectRequests.status,
           note: dataSubjectRequests.note,
           createdAt: dataSubjectRequests.createdAt,
           resolvedAt: dataSubjectRequests.resolvedAt,
-          memberName: sql<string | null>`(
-            SELECT m.first_name || ' ' || m.last_name FROM members m
-             WHERE m.user_id = ${dataSubjectRequests.userId} AND m.tenant_id = ${tenantId} LIMIT 1
-          )`,
         })
         .from(dataSubjectRequests)
         .where(eq(dataSubjectRequests.tenantId, tenantId))
         .orderBy(desc(dataSubjectRequests.createdAt))
         .limit(200);
-      return { items: rows };
+      const userIds = [...new Set(rows.map((row) => row.userId))];
+      const linkedMembers = userIds.length
+        ? await tx
+            .select({ userId: members.userId, firstName: members.firstName, lastName: members.lastName })
+            .from(members)
+            .where(and(eq(members.tenantId, tenantId), inArray(members.userId, userIds)))
+            .orderBy(asc(members.joinedAt), asc(members.id))
+        : [];
+      const names = new Map<string, string>();
+      for (const member of linkedMembers) {
+        if (member.userId && !names.has(member.userId)) names.set(member.userId, `${member.firstName} ${member.lastName}`);
+      }
+      return { items: rows.map(({ userId: subjectUserId, ...row }) => ({ ...row, memberName: names.get(subjectUserId) ?? null })) };
     }, userId);
+  }
+
+  /** Fulfill a data export request and return a safe, downloadable JSON payload. */
+  async exportDataSubjectRequest(tenantId: string, actorId: string, requestId: string) {
+    const result = await runAsTenant(this.db, tenantId, async (tx) => {
+      const [request] = await tx
+        .select()
+        .from(dataSubjectRequests)
+        .where(and(eq(dataSubjectRequests.id, requestId), eq(dataSubjectRequests.tenantId, tenantId)))
+        .for('update');
+      if (!request) throw new NotFoundException('Data-subject request not found.');
+      if (request.requestType !== 'data_export') throw new BadRequestException('This request is not a data export request.');
+
+      const [account] = await tx
+        .select({ email: users.email, phone: users.phone, status: users.status, createdAt: users.createdAt, emailVerifiedAt: users.emailVerifiedAt })
+        .from(users)
+        .where(eq(users.id, request.userId));
+      const [profile] = await tx.select().from(userProfiles).where(eq(userProfiles.userId, request.userId));
+      const [member] = await tx
+        .select()
+        .from(members)
+        .where(and(eq(members.tenantId, tenantId), eq(members.userId, request.userId)))
+        .limit(1);
+      const membership = await tx
+        .select({ id: tenantMemberships.id, status: tenantMemberships.status, isOwner: tenantMemberships.isOwner, joinedAt: tenantMemberships.joinedAt })
+        .from(tenantMemberships)
+        .where(and(eq(tenantMemberships.tenantId, tenantId), eq(tenantMemberships.userId, request.userId)))
+        .limit(1);
+      const roleRows = await tx
+        .select({ key: roles.key, name: roles.name })
+        .from(userRoles)
+        .innerJoin(roles, eq(roles.id, userRoles.roleId))
+        .where(and(eq(userRoles.tenantId, tenantId), eq(userRoles.userId, request.userId)));
+      const subjectDonations = member
+        ? await tx.select().from(donations).where(and(eq(donations.tenantId, tenantId), eq(donations.memberId, member.id)))
+        : [];
+      const donationIds = subjectDonations.map((donation) => donation.id);
+      const subjectReceipts = donationIds.length
+        ? await tx.select().from(receipts).where(and(eq(receipts.tenantId, tenantId), inArray(receipts.donationId, donationIds)))
+        : [];
+      const subjectPayments = donationIds.length
+        ? await tx
+            .select({ provider: paymentTransactions.provider, providerRef: paymentTransactions.providerRef, status: paymentTransactions.status, amount: paymentTransactions.amount, currency: paymentTransactions.currency, createdAt: paymentTransactions.createdAt })
+            .from(paymentTransactions)
+            .where(and(eq(paymentTransactions.tenantId, tenantId), inArray(paymentTransactions.donationId, donationIds)))
+        : [];
+      const subjectPledges = member
+        ? await tx.select().from(pledges).where(and(eq(pledges.tenantId, tenantId), eq(pledges.memberId, member.id)))
+        : [];
+      const subjectPrayers = member
+        ? await tx.select().from(prayerRequests).where(and(
+            eq(prayerRequests.tenantId, tenantId),
+            or(eq(prayerRequests.submittedByMemberId, member.id), eq(prayerRequests.assignedToMemberId, member.id)),
+          ))
+        : [];
+      const subjectExpenses = await tx
+        .select({ title: expenses.title, amount: expenses.amount, category: expenses.category, status: expenses.status, submittedAt: expenses.submittedAt, decidedAt: expenses.decidedAt })
+        .from(expenses)
+        .where(and(eq(expenses.tenantId, tenantId), eq(expenses.requestedByUserId, request.userId)));
+      const engagement = member
+        ? {
+            familyRelationships: await tx.select({ familyId: familyMembers.familyId, relationship: familyMembers.relationship, isPrimary: familyMembers.isPrimary })
+              .from(familyMembers)
+              .where(and(eq(familyMembers.tenantId, tenantId), eq(familyMembers.memberId, member.id))),
+            membershipTimeline: await tx.select().from(membershipEvents)
+              .where(and(eq(membershipEvents.tenantId, tenantId), eq(membershipEvents.memberId, member.id))),
+            groups: await tx.select().from(groupMembers).where(and(eq(groupMembers.tenantId, tenantId), eq(groupMembers.memberId, member.id))),
+            ministries: await tx.select().from(ministryMembers).where(and(eq(ministryMembers.tenantId, tenantId), eq(ministryMembers.memberId, member.id))),
+            visitorRecords: await tx.select().from(visitorRecords).where(and(eq(visitorRecords.tenantId, tenantId), eq(visitorRecords.memberId, member.id))),
+            visitorFollowups: await tx.select().from(visitorFollowups).where(and(
+              eq(visitorFollowups.tenantId, tenantId),
+              or(eq(visitorFollowups.visitorMemberId, member.id), eq(visitorFollowups.assignedToMemberId, member.id)),
+            )),
+            eventRegistrations: await tx.select().from(eventRegistrations).where(and(eq(eventRegistrations.tenantId, tenantId), eq(eventRegistrations.memberId, member.id))),
+            attendance: await tx.select().from(attendanceRecords).where(and(eq(attendanceRecords.tenantId, tenantId), eq(attendanceRecords.memberId, member.id))),
+            readingProgress: await tx.select().from(memberReadingProgress).where(and(eq(memberReadingProgress.tenantId, tenantId), eq(memberReadingProgress.memberId, member.id))),
+            notifications: await tx.select().from(notifications).where(and(eq(notifications.tenantId, tenantId), eq(notifications.memberId, member.id))),
+            volunteer: await tx.select().from(volunteers).where(and(eq(volunteers.tenantId, tenantId), eq(volunteers.memberId, member.id))),
+            volunteerAssignments: await tx
+              .select({ shiftId: volunteerAssignments.shiftId, status: volunteerAssignments.status, assignedAt: volunteerAssignments.assignedAt })
+              .from(volunteerAssignments)
+              .innerJoin(volunteers, eq(volunteers.id, volunteerAssignments.volunteerId))
+              .where(and(eq(volunteerAssignments.tenantId, tenantId), eq(volunteers.memberId, member.id))),
+          }
+        : null;
+      const priorRequests = await tx
+        .select({ id: dataSubjectRequests.id, requestType: dataSubjectRequests.requestType, status: dataSubjectRequests.status, note: dataSubjectRequests.note, createdAt: dataSubjectRequests.createdAt, resolvedAt: dataSubjectRequests.resolvedAt })
+        .from(dataSubjectRequests)
+        .where(and(eq(dataSubjectRequests.tenantId, tenantId), eq(dataSubjectRequests.userId, request.userId)));
+
+      await tx
+        .update(dataSubjectRequests)
+        .set({ status: 'completed', resolvedAt: new Date() })
+        .where(eq(dataSubjectRequests.id, requestId));
+
+      return {
+        requestId,
+        generatedAt: new Date().toISOString(),
+        account: account ?? null,
+        profile: profile ?? null,
+        churchMembership: { memberships: membership, roles: roleRows, member: member ?? null },
+        giving: { donations: subjectDonations, payments: subjectPayments, receipts: subjectReceipts, pledges: subjectPledges, expenses: subjectExpenses },
+        prayerRequests: subjectPrayers,
+        engagement,
+        dataSubjectRequests: priorRequests,
+        exclusions: [
+          'Authentication secrets, password hashes, MFA secrets, sessions, and provider credentials are not included.',
+          'Pastoral, welfare, and safeguarding records require restricted staff review because they can contain third-party confidential information.',
+        ],
+      };
+    }, actorId);
+    await this.audit.record({
+      action: 'compliance.data_subject_exported', tenantId, actorId,
+      resourceType: 'data_subject_request', resourceId: requestId,
+      metadata: { delivery: 'inline_json' },
+    });
+    return result;
+  }
+
+  /**
+   * Fulfill an account deletion request by removing tenant access and
+   * anonymizing the linked church record while preserving finance totals.
+   */
+  async eraseDataSubjectRequest(tenantId: string, actorId: string, requestId: string) {
+    const [requestSnapshot] = await runAsTenant(this.db, tenantId, async (tx) => tx
+      .select({ userId: dataSubjectRequests.userId, requestType: dataSubjectRequests.requestType })
+      .from(dataSubjectRequests)
+      .where(and(eq(dataSubjectRequests.id, requestId), eq(dataSubjectRequests.tenantId, tenantId)))
+      .limit(1), actorId);
+    if (!requestSnapshot) throw new NotFoundException('Data-subject request not found.');
+    if (requestSnapshot.requestType !== 'account_deletion') throw new BadRequestException('This request is not an account deletion request.');
+
+    const result = await runAsTenant(this.db, tenantId, async (tx) => {
+      const [request] = await tx
+        .select()
+        .from(dataSubjectRequests)
+        .where(and(eq(dataSubjectRequests.id, requestId), eq(dataSubjectRequests.tenantId, tenantId)))
+        .for('update');
+      if (!request) throw new NotFoundException('Data-subject request not found.');
+      if (request.requestType !== 'account_deletion') throw new BadRequestException('This request is not an account deletion request.');
+
+      const [membership] = await tx
+        .select({ isOwner: tenantMemberships.isOwner })
+        .from(tenantMemberships)
+        .where(and(eq(tenantMemberships.tenantId, tenantId), eq(tenantMemberships.userId, request.userId)))
+        .limit(1);
+      if (membership?.isOwner) throw new BadRequestException('Transfer church ownership before processing this deletion request.');
+
+      const [account] = await tx.select({ isPlatformUser: users.isPlatformUser }).from(users).where(eq(users.id, request.userId));
+      if (account?.isPlatformUser) throw new BadRequestException('Platform accounts cannot be deleted through a church request.');
+
+      const [member] = await tx
+        .select({ id: members.id })
+        .from(members)
+        .where(and(eq(members.tenantId, tenantId), eq(members.userId, request.userId)))
+        .limit(1);
+      if (member) {
+        const memberDonations = await tx.select({ id: donations.id }).from(donations)
+          .where(and(eq(donations.tenantId, tenantId), eq(donations.memberId, member.id)));
+        if (memberDonations.length) {
+          await tx.update(paymentTransactions)
+            .set({ payload: null })
+            .where(and(
+              eq(paymentTransactions.tenantId, tenantId),
+              inArray(paymentTransactions.donationId, memberDonations.map(({ id }) => id)),
+            ));
+        }
+        await tx.delete(prayerRequests).where(and(eq(prayerRequests.tenantId, tenantId), eq(prayerRequests.submittedByMemberId, member.id)));
+        await tx.update(prayerRequests)
+          .set({ assignedToMemberId: null })
+          .where(and(eq(prayerRequests.tenantId, tenantId), eq(prayerRequests.assignedToMemberId, member.id)));
+        await tx.delete(familyMembers).where(and(eq(familyMembers.tenantId, tenantId), eq(familyMembers.memberId, member.id)));
+        await tx.delete(membershipEvents).where(and(eq(membershipEvents.tenantId, tenantId), eq(membershipEvents.memberId, member.id)));
+        await tx.delete(groupMembers).where(and(eq(groupMembers.tenantId, tenantId), eq(groupMembers.memberId, member.id)));
+        await tx.delete(ministryMembers).where(and(eq(ministryMembers.tenantId, tenantId), eq(ministryMembers.memberId, member.id)));
+        await tx.delete(eventRegistrations).where(and(eq(eventRegistrations.tenantId, tenantId), eq(eventRegistrations.memberId, member.id)));
+        await tx.delete(attendanceRecords).where(and(eq(attendanceRecords.tenantId, tenantId), eq(attendanceRecords.memberId, member.id)));
+        await tx.delete(memberReadingProgress).where(and(eq(memberReadingProgress.tenantId, tenantId), eq(memberReadingProgress.memberId, member.id)));
+        await tx.delete(notifications).where(and(eq(notifications.tenantId, tenantId), eq(notifications.memberId, member.id)));
+        const volunteerRows = await tx.select({ id: volunteers.id }).from(volunteers)
+          .where(and(eq(volunteers.tenantId, tenantId), eq(volunteers.memberId, member.id)));
+        if (volunteerRows.length) {
+          await tx.delete(volunteerAssignments).where(and(
+            eq(volunteerAssignments.tenantId, tenantId),
+            inArray(volunteerAssignments.volunteerId, volunteerRows.map(({ id }) => id)),
+          ));
+          await tx.delete(volunteers).where(and(eq(volunteers.tenantId, tenantId), inArray(volunteers.id, volunteerRows.map(({ id }) => id))));
+        }
+        await tx.delete(visitorRecords).where(and(eq(visitorRecords.tenantId, tenantId), eq(visitorRecords.memberId, member.id)));
+        await tx.delete(visitorFollowups).where(and(eq(visitorFollowups.tenantId, tenantId), eq(visitorFollowups.visitorMemberId, member.id)));
+        await tx.update(visitorFollowups)
+          .set({ assignedToMemberId: null, notes: null })
+          .where(and(eq(visitorFollowups.tenantId, tenantId), eq(visitorFollowups.assignedToMemberId, member.id)));
+        await tx.update(donations)
+          .set({ memberId: null, notes: null })
+          .where(and(eq(donations.tenantId, tenantId), eq(donations.memberId, member.id)));
+        await tx.update(pledges)
+          .set({ notes: null, status: 'cancelled' })
+          .where(and(eq(pledges.tenantId, tenantId), eq(pledges.memberId, member.id), eq(pledges.status, 'open')));
+        await tx.update(pledges)
+          .set({ notes: null })
+          .where(and(eq(pledges.tenantId, tenantId), eq(pledges.memberId, member.id)));
+        await tx.update(expenses)
+          .set({ requestedByUserId: null, requestedByMemberId: null, title: 'Redacted expense request', notes: null })
+          .where(and(
+            eq(expenses.tenantId, tenantId),
+            or(eq(expenses.requestedByUserId, request.userId), eq(expenses.requestedByMemberId, member.id)),
+          ));
+        await tx.update(members)
+          .set({
+            userId: null,
+            membershipNumber: `REMOVED-${generateOpaqueToken(12)}`,
+            firstName: 'Former',
+            lastName: 'Member',
+            gender: null,
+            phone: null,
+            email: null,
+            address: null,
+            status: 'inactive',
+            photoUrl: null,
+            notes: null,
+            updatedAt: new Date(),
+          })
+          .where(and(eq(members.tenantId, tenantId), eq(members.id, member.id)));
+      }
+
+      await tx.delete(userRoles).where(and(eq(userRoles.tenantId, tenantId), eq(userRoles.userId, request.userId)));
+      await tx.update(expenses)
+        .set({ requestedByUserId: null, title: 'Redacted expense request', notes: null })
+        .where(and(eq(expenses.tenantId, tenantId), eq(expenses.requestedByUserId, request.userId)));
+      await tx.delete(tenantMemberships).where(and(eq(tenantMemberships.tenantId, tenantId), eq(tenantMemberships.userId, request.userId)));
+      await tx.delete(sessions).where(and(eq(sessions.userId, request.userId), eq(sessions.tenantId, tenantId)));
+      const [remainingMembership] = await tx.select({ id: tenantMemberships.id }).from(tenantMemberships).where(eq(tenantMemberships.userId, request.userId)).limit(1);
+      const accountAnonymized = !remainingMembership;
+      if (accountAnonymized) {
+        await tx.delete(sessions).where(eq(sessions.userId, request.userId));
+        await tx.delete(userProfiles).where(eq(userProfiles.userId, request.userId));
+        await tx.update(users)
+          .set({
+            email: `deleted-${request.userId}@invalid.example`,
+            phone: null,
+            emailVerifiedAt: null,
+            passwordHash: await hashPassword(generateOpaqueToken(48)),
+            mfaSecret: null,
+            mfaEnabledAt: null,
+            status: 'deactivated',
+            updatedAt: new Date(),
+          })
+          .where(eq(users.id, request.userId));
+      }
+
+      const retentionSummary = 'Tenant access was revoked and direct profile data was anonymized. Financial, audit, pastoral, welfare, and safeguarding records may remain where required for church recordkeeping or safety review.';
+      await tx.update(dataSubjectRequests)
+        .set({ status: 'completed', note: retentionSummary, resolvedAt: new Date() })
+        .where(and(
+          eq(dataSubjectRequests.tenantId, tenantId),
+          eq(dataSubjectRequests.userId, request.userId),
+          eq(dataSubjectRequests.requestType, 'account_deletion'),
+        ));
+      return {
+        requestId,
+        completed: true,
+        accountAnonymized,
+        churchMemberAnonymized: Boolean(member),
+        retainedRecords: ['Financial records', 'Audit records', 'Pastoral and welfare case records', 'Safeguarding records'],
+      };
+    }, requestSnapshot.userId);
+    await this.audit.record({
+      action: 'compliance.data_subject_erased', tenantId, actorId,
+      resourceType: 'data_subject_request', resourceId: requestId,
+      metadata: result,
+    });
+    return result;
   }
 
   /**
@@ -669,6 +994,15 @@ export class StaffService {
     requestId: string,
     decision: { status: 'in_progress' | 'completed' | 'rejected'; note?: string },
   ) {
+    const [existing] = await runAsTenant(this.db, tenantId, async (tx) => tx
+      .select({ requestType: dataSubjectRequests.requestType })
+      .from(dataSubjectRequests)
+      .where(and(eq(dataSubjectRequests.id, requestId), eq(dataSubjectRequests.tenantId, tenantId)))
+      .limit(1), userId);
+    if (!existing) throw new NotFoundException('Data-subject request not found.');
+    if (decision.status === 'completed' && existing.requestType !== 'data_correction') {
+      throw new BadRequestException('Use the export or deletion action to fulfill this request.');
+    }
     const updated = await runAsTenant(this.db, tenantId, async (tx) => {
       const [row] = await tx
         .update(dataSubjectRequests)

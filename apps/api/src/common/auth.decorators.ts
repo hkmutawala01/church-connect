@@ -13,6 +13,7 @@ import type { Request } from 'express';
 export const IS_PUBLIC_KEY = 'cc:isPublic';
 export const ROUTE_SCOPE_KEY = 'cc:routeScope';
 export const REQUIRED_PERMISSIONS_KEY = 'cc:requiredPermissions';
+export const BRANCH_SCOPED_KEY = 'cc:branchScoped';
 
 export type RouteScope = 'tenant' | 'platform' | 'self';
 
@@ -21,6 +22,8 @@ export const PlatformRoute = () => SetMetadata(ROUTE_SCOPE_KEY, 'platform' as Ro
 export const SelfScope = () => SetMetadata(ROUTE_SCOPE_KEY, 'self' as RouteScope);
 export const RequirePermissions = (...permissions: string[]) =>
   SetMetadata(REQUIRED_PERMISSIONS_KEY, permissions);
+/** Route opts in only when its service clamps every row to the actor's branch. */
+export const BranchScoped = () => SetMetadata(BRANCH_SCOPED_KEY, true);
 
 export interface AuthenticatedUser {
   id: string;

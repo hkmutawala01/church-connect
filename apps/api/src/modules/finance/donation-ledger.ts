@@ -69,6 +69,10 @@ export async function completeDonationLedger(
   // The subquery sees rows inserted earlier in THIS transaction, so a run
   // stays gap-free sequential; concurrent transactions collide on the
   // unique index and the loser fails loudly for reconciliation to retry.
+  // Serialize receipt allocation per tenant. The unique index remains the
+  // final guard, while this transaction lock prevents concurrent completions
+  // from observing the same COUNT and selecting the same next number.
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(29451, hashtext(${input.tenantId}))`);
   const year = new Date().getFullYear();
   const [receipt] = await tx
     .insert(receipts)
