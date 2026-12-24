@@ -37,7 +37,12 @@ async function main() {
     console.warn('[backup] WARNING — writing an UNENCRYPTED backup (no ENCRYPTION_KEY). Never do this in production.');
   }
   const { createPool } = await import('../src/client');
-  const pool = createPool(process.env.DATABASE_OWNER_URL!, 2);
+  // M14 (audit round 4): a single REPEATABLE READ, READ ONLY transaction
+  // gives every table dump the SAME snapshot — without it, concurrent
+  // writes between per-table SELECTs tear the backup (e.g. a donation row
+  // whose journal entry is missing).
+  const pool = createPool(process.env.DATABASE_OWNER_URL!, 1);
+  await pool.query('BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY');
 
   // User tables in the public schema, dependency-ordered via a simple
   // topological sort over foreign keys (restores can insert in the same order).
@@ -88,6 +93,7 @@ async function main() {
       rows: data.rows.map((row: Record<string, unknown>) => cols.rows.map((c) => row[c.column_name] ?? null)),
     });
   }
+  await pool.query('COMMIT');
   await pool.end();
 
   const gzip = zlib.gzipSync(JSON.stringify(backup));

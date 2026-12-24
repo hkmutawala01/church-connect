@@ -301,3 +301,53 @@ spec:
               resources:
                 requests: { cpu: 100m, memory: 256Mi }
                 limits: { cpu: "1", memory: 1Gi }
+
+---
+# Monitoring (audit round 4): /v1/metrics is scraped by Prometheus only.
+# A dedicated Ingress path restricts it at the edge to the monitoring
+# namespace's CIDR — REPLACE with the real scraper range before go-live
+# (see infrastructure/monitoring). The endpoint itself exposes counters
+# only, no secrets, so an accidental exposure is not a leak.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: church-connect-metrics
+  namespace: church-connect
+  annotations:
+    nginx.ingress.kubernetes.io/whitelist-source-range: "10.42.0.0/16"
+spec:
+  tls:
+    - hosts: [api.churchconnect.example]
+      secretName: church-connect-tls
+  rules:
+    - host: api.churchconnect.example
+      http:
+        paths:
+          - path: /v1/metrics
+            pathType: Prefix
+            backend: { service: { name: api, port: { number: 4000 } } }
+
+---
+# C7 (audit round 4): schema + policy migrations run as a pre-deploy Job.
+# Idempotent — drizzle records applied migrations, policies are
+# name-recorded. Helm users: the hook annotations order it before the API
+# Deployment rolls out; plain kubectl users: apply this file first.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: church-connect-migrate
+  namespace: church-connect
+  annotations:
+    "helm.sh/hook": pre-install, pre-upgrade
+    "helm.sh/hook-weight": "-5"
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: ghcr.io/hkmutawala01/church-connect-api:latest
+          command: ["node", "packages/database/dist-scripts/scripts/migrate.js"]
+          envFrom:
+            - secretRef: { name: church-connect-secrets }

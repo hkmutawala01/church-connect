@@ -103,7 +103,7 @@ export class SermonsController {
 
   @Post(':id/publish')
   @RequirePermissions('media:write')
-  async publish(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
+  async publish(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
     return this.digitalService.publishSermon(ctx.tenantId!, ctx.userId, id);
   }
 
@@ -125,7 +125,7 @@ export class SermonsController {
   )
   async uploadAudio(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') sermonId: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) sermonId: string,
     @UploadedFile() file: Express.Multer.File,
   ) {
     if (!file) {
@@ -176,7 +176,7 @@ export class MediaController {
    */
   @Public()
   @Get(':id/stream')
-  async stream(@Param('id') id: string, @Res() res: Response) {
+  async stream(@Param('id', new ZodValidationPipe(uuidSchema)) id: string, @Res() res: Response) {
     const asset = await runAsPublic(this.db, async (tx) => {
       const rows = await tx
         .select({ storageKey: mediaAssets.storageKey, mimeType: mediaAssets.mimeType })
@@ -236,7 +236,7 @@ export class DiscipleshipController {
 
   @Get('courses/:id')
   @RequirePermissions('discipleship:read')
-  async courseDetail(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
+  async courseDetail(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
     return this.digitalService.courseDetail(ctx.tenantId!, ctx.userId, id);
   }
 
@@ -244,7 +244,7 @@ export class DiscipleshipController {
   @RequirePermissions('discipleship:write')
   async enroll(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(discipleshipPlanSchema)) body: { memberId: string },
   ) {
     return this.digitalService.enroll(ctx.tenantId!, ctx.userId, id, body.memberId);
@@ -298,7 +298,7 @@ export class CommsController {
 
   @Patch('notifications/:id/read')
   @RequirePermissions('comms:read')
-  async markRead(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
+  async markRead(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
     return this.digitalService.markNotificationRead(ctx.tenantId!, ctx.userId, id);
   }
 

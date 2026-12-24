@@ -1,15 +1,15 @@
 import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import {
-  accountCreateSchema,
-  bankTransactionCreateSchema,
-  donationCreateSchema,
-  donationListSchema,
-  expenseCreateSchema,
-  fundCreateSchema,
-  journalCreateSchema,
-  pledgeCreateSchema,
-} from '@church-connect/validation';
+ accountCreateSchema,
+ bankTransactionCreateSchema,
+ donationCreateSchema,
+ donationListSchema,
+ expenseCreateSchema,
+ fundCreateSchema,
+ journalCreateSchema,
+ pledgeCreateSchema,
+ uuidSchema} from '@church-connect/validation';
 import { CurrentContext, RequirePermissions } from '../../common/auth.decorators';
 import type { TenantRequestContext } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
@@ -139,7 +139,7 @@ export class AccountingController {
 
   @Get('journal/:id')
   @RequirePermissions('accounting:read')
-  async journalDetail(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
+  async journalDetail(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
     return this.accountingService.journalDetail(ctx.tenantId!, ctx.userId, id);
   }
 
@@ -154,13 +154,13 @@ export class AccountingController {
 
   @Post('journal/:id/post')
   @RequirePermissions('accounting:approve')
-  async postEntry(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
+  async postEntry(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
     return this.accountingService.postJournalEntry(ctx.tenantId!, ctx.userId, id);
   }
 
   @Post('journal/:id/reverse')
   @RequirePermissions('accounting:approve')
-  async reverseEntry(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
+  async reverseEntry(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
     return this.accountingService.reverseJournalEntry(ctx.tenantId!, ctx.userId, id);
   }
 
@@ -183,7 +183,7 @@ export class AccountingController {
   @RequirePermissions('expenses:approve')
   async decideExpense(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(expenseDecisionSchema)) body: { decision: 'approved' | 'rejected' | 'paid' },
   ) {
     return this.accountingService.decideExpense(ctx.tenantId!, ctx.userId, id, body.decision);
@@ -208,7 +208,7 @@ export class AccountingController {
   @RequirePermissions('bank:write')
   async reconcile(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(bankReconcileSchema)) body: { reconciled: boolean },
   ) {
     return this.accountingService.reconcileTransaction(ctx.tenantId!, ctx.userId, id, body.reconciled);

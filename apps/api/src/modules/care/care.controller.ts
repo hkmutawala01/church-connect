@@ -145,7 +145,7 @@ export class PrayerController {
   @RequirePermissions('prayer:write')
   async update(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(prayerPatchSchema)) body: Record<string, unknown>,
   ) {
     return this.careService.updatePrayer(ctx.tenantId!, ctx.userId, id, body as never);
@@ -165,7 +165,7 @@ export class PastoralController {
 
   @Get('cases/:id')
   @RequirePermissions('pastoral:read')
-  async caseDetail(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
+  async caseDetail(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
     return this.careService.caseDetail(ctx.tenantId!, ctx.userId, id);
   }
 
@@ -182,7 +182,7 @@ export class PastoralController {
   @RequirePermissions('pastoral:write')
   async updateCase(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(caseUpdateSchema)) body: { status?: string; assignedPastorMemberId?: string },
   ) {
     return this.careService.updateCase(ctx.tenantId!, ctx.userId, id, body);
@@ -193,7 +193,7 @@ export class PastoralController {
   @RequirePermissions('pastoral:write')
   async addNote(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(caseNoteSchema)) body: { content: string; authorMemberId?: string },
   ) {
     return this.careService.addCaseNote(ctx.tenantId!, ctx.userId, id, body.content, body.authorMemberId);
@@ -218,7 +218,7 @@ export class PastoralController {
   @RequirePermissions('pastoral:write')
   async completeVisit(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(visitCompleteSchema)) body: { notes?: string },
   ) {
     return this.careService.completeVisit(ctx.tenantId!, ctx.userId, id, body?.notes);
@@ -249,7 +249,7 @@ export class WelfareController {
   @RequirePermissions('welfare:write')
   async assess(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(welfareAssessmentSchema)) body: { needsLevel: string; notes?: string; assessorMemberId?: string },
   ) {
     return this.careService.assessWelfare(ctx.tenantId!, ctx.userId, id, body);
@@ -260,7 +260,7 @@ export class WelfareController {
   @RequirePermissions('welfare:approve')
   async disburse(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(welfareDisburseSchema)) body: Record<string, unknown>,
   ) {
     return this.careService.disburseWelfare(ctx.tenantId!, ctx.userId, id, body as never);
@@ -295,7 +295,7 @@ export class ChildrenController {
 
   @Get(':id')
   @RequirePermissions('children:read')
-  async detail(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
+  async detail(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
     return this.childrenService.childDetail(ctx.tenantId!, ctx.userId, id);
   }
 
@@ -326,7 +326,7 @@ export class ChildrenController {
   @RequirePermissions('children:write')
   async checkout(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(childCheckoutSchema)) body: { pickupCode: string; collectedByName?: string },
   ) {
     return this.childrenService.checkout(ctx.tenantId!, ctx.userId, id, body);
@@ -341,7 +341,7 @@ export class ChildrenController {
   @RequirePermissions('children:override')
   async checkoutOverride(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(childCheckoutOverrideSchema)) body: { releasedTo: string; reason: string },
   ) {
     return this.childrenService.checkoutOverride(ctx.tenantId!, ctx.userId, id, body);
@@ -350,7 +350,7 @@ export class ChildrenController {
   /** Authorized pickup registry for a child. */
   @Get(':id/pickups')
   @RequirePermissions('children:read')
-  async listPickups(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
+  async listPickups(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
     return this.childrenService.listPickups(ctx.tenantId!, ctx.userId, id);
   }
 
@@ -358,7 +358,7 @@ export class ChildrenController {
   @RequirePermissions('children:write')
   async addPickup(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(pickupCreateSchema)) body: { pickupMemberId?: string; fullName?: string; phone?: string },
   ) {
     return this.childrenService.addPickup(ctx.tenantId!, ctx.userId, id, body);
@@ -367,7 +367,7 @@ export class ChildrenController {
   /** Mark an authorized pickup as identity-verified. */
   @Patch('pickups/:id/verify')
   @RequirePermissions('children:write')
-  async verifyPickup(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
+  async verifyPickup(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
     return this.childrenService.verifyPickup(ctx.tenantId!, ctx.userId, id);
   }
 

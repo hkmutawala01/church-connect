@@ -29,7 +29,7 @@ export class AttendanceController {
 
   @Get('sessions/:id')
   @RequirePermissions('attendance:read')
-  async sessionDetail(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
+  async sessionDetail(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
     return this.attendanceService.sessionDetail(ctx.tenantId!, ctx.userId, id);
   }
 
@@ -52,7 +52,7 @@ export class AttendanceController {
   @RequirePermissions('attendance:write')
   async submit(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(attendanceSubmitSchema))
     body: { memberIds: string[]; headcounts: { category: string; count: number }[] },
   ) {

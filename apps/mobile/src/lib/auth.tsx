@@ -80,7 +80,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setSession(next);
           setStatus(next.tenantId ? 'ready' : 'needsChurch');
         }
-      } catch {
+      } catch (error) {
+        const offline =
+          error instanceof TypeError ||
+          (error instanceof Error && /network|fetch|ENOTFOUND|ECONNREFUSED|timeout/i.test(error.message));
+        if (offline) {
+          // H23 (audit round 4): launching OFFLINE is not a sign-out — keep
+          // the stored session and cached data; the next successful refresh
+          // revalidates. Only a definitive auth rejection clears the device.
+          if (!cancelled) {
+            setSession(stored);
+            setStatus(stored?.tenantId ? 'ready' : 'needsChurch');
+          }
+          return;
+        }
         await clearAll();
         if (!cancelled) setStatus('signedOut');
       }

@@ -1,10 +1,10 @@
 import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import {
-  memberCreateSchema,
-  memberListSchema,
-  memberUpdateSchema,
-} from '@church-connect/validation';
+ memberCreateSchema,
+ memberListSchema,
+ memberUpdateSchema,
+ uuidSchema} from '@church-connect/validation';
 import { CurrentContext, RequirePermissions } from '../../common/auth.decorators';
 import type { TenantRequestContext } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
@@ -32,7 +32,7 @@ export class MembersController {
 
   @Get(':id')
   @RequirePermissions('members:read')
-  async detail(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
+  async detail(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
     return this.membersService.detail(ctx.tenantId!, ctx.userId, id);
   }
 
@@ -49,7 +49,7 @@ export class MembersController {
   @RequirePermissions('members:write')
   async update(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(memberUpdateSchema)) body: Record<string, unknown>,
   ) {
     return this.membersService.update(ctx.tenantId!, ctx.userId, id, body as never);

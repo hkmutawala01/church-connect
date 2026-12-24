@@ -69,7 +69,7 @@ export class PaymentsController {
 
   /** Member app: poll an M-Pesa payment's status. */
   @Get('me/giving/payments/:paymentId')
-  async status(@CurrentContext() ctx: TenantRequestContext, @Param('paymentId') paymentId: string) {
+  async status(@CurrentContext() ctx: TenantRequestContext, @Param('paymentId', new ZodValidationPipe(uuidSchema)) paymentId: string) {
     return this.mpesaService.status(ctx.tenantId!, ctx.userId, paymentId);
   }
 
@@ -123,7 +123,7 @@ export class PaymentsController {
   @RequirePermissions('giving:write')
   async reverse(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('paymentId') paymentId: string,
+    @Param('paymentId', new ZodValidationPipe(uuidSchema)) paymentId: string,
     @Body(new ZodValidationPipe(reversalRequestSchema)) body: { reason: string },
   ) {
     return this.mpesaService.requestReversal(ctx.tenantId!, ctx.userId, paymentId, body);

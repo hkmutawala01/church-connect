@@ -67,7 +67,8 @@ BEGIN
   IF TG_OP = 'DELETE' AND pg_trigger_depth() > 1 THEN
     RETURN OLD;
   END IF;
-  entry_id := COALESCE(NEW.entry_id, OLD.entry_id);
+  -- TG_OP-aware: OLD is null in INSERT mode, NEW is null in DELETE mode.
+  entry_id := CASE WHEN TG_OP = 'INSERT' THEN NEW.entry_id ELSE COALESCE(NEW.entry_id, OLD.entry_id) END;
   SELECT status INTO entry_status FROM journal_entries WHERE id = entry_id;
   IF entry_status IN ('posted', 'reversed') THEN
     RAISE EXCEPTION 'journal_lines of a posted entry are immutable: % rows cannot be % (use a reversal mirror entry)', entry_status, lower(TG_OP)
@@ -81,6 +82,8 @@ BEGIN
 END $$;
 
 DROP TRIGGER IF EXISTS journal_lines_no_update ON journal_lines;
+-- H13 (round-4 remainder): INSERT is covered too — no NEW lines may be
+-- added to an entry that is already posted/reversed.
 CREATE TRIGGER journal_lines_no_update
-  BEFORE UPDATE OR DELETE ON journal_lines
+  BEFORE INSERT OR UPDATE OR DELETE ON journal_lines
   FOR EACH ROW EXECUTE FUNCTION reject_journal_line_mutation();

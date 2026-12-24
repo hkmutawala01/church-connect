@@ -74,6 +74,11 @@ async function main() {
     const adminUrl = new URL(process.env.DATABASE_OWNER_URL);
     const serverUrl = `${adminUrl.protocol}//${adminUrl.username}:${adminUrl.password}@${adminUrl.host}/postgres`;
     // 1. Recreate the scratch database.
+    // M14 (audit round 4): the DROP below is for a scratch drill target —
+    // never let it run against a database whose name does not look like one.
+    if (!/drill|restore|scratch/.test(restoreDb) && process.env.RESTORE_FORCE !== 'I-ACCEPT') {
+        throw new Error(`Refusing to DROP "${restoreDb}": restore targets must be scratch databases (name must contain drill/restore/scratch, or set RESTORE_FORCE=I-ACCEPT after review).`);
+    }
     const admin = createPool(serverUrl, 1);
     await admin.query(`DROP DATABASE IF EXISTS ${restoreDb} WITH (FORCE)`);
     await admin.query(`CREATE DATABASE ${restoreDb}`);

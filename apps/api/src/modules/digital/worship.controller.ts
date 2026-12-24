@@ -83,7 +83,7 @@ export class WorshipController {
 
   @Get('plans/:id')
   @RequirePermissions('worship:read')
-  async planDetail(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
+  async planDetail(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
     return this.worshipService.planDetail(ctx.tenantId!, ctx.userId, id);
   }
 
@@ -91,7 +91,7 @@ export class WorshipController {
   @RequirePermissions('worship:write')
   async addSong(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') planId: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) planId: string,
     @Body(new ZodValidationPipe(planSongSchema)) body: Record<string, unknown>,
   ) {
     return this.worshipService.addSongToPlan(ctx.tenantId!, ctx.userId, planId, body as never);
@@ -101,7 +101,7 @@ export class WorshipController {
   @RequirePermissions('worship:write')
   async assignTeam(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') planId: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) planId: string,
     @Body(new ZodValidationPipe(planTeamSchema)) body: Record<string, unknown>,
   ) {
     return this.worshipService.assignTeamMember(ctx.tenantId!, ctx.userId, planId, body as never);
@@ -111,7 +111,7 @@ export class WorshipController {
   @RequirePermissions('worship:write')
   async updateStatus(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') planId: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) planId: string,
     @Body(new ZodValidationPipe(planStatusSchema)) body: { status: 'draft' | 'ready' | 'completed' },
   ) {
     return this.worshipService.updateStatus(ctx.tenantId!, ctx.userId, planId, body.status);

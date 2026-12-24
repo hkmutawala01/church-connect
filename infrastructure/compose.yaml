@@ -20,10 +20,25 @@ services:
       timeout: 3s
       retries: 20
 
+  # C7 (audit round 4): migrate BEFORE the API starts.
+  migrate:
+    build:
+      context: ..
+      dockerfile: infrastructure/docker/Dockerfile.api
+    command: ["node", "packages/database/dist-scripts/scripts/migrate.js"]
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@db:5432/church_connect
+      DATABASE_OWNER_URL: postgres://postgres:postgres@db:5432/church_connect
+      NODE_ENV: production
+      JWT_SECRET: local-compose-not-a-real-secret
+      ENCRYPTION_KEY: local-compose-not-a-real-key
+    depends_on:
+      db:
+        condition: service_healthy
   api:
     build:
       context: ..
-      dockerfile: apps/api/api.Dockerfile
+      dockerfile: infrastructure/docker/Dockerfile.api
     environment:
       DATABASE_URL: postgres://postgres:postgres@db:5432/church_connect
       DATABASE_OWNER_URL: postgres://postgres:postgres@db:5432/church_connect
@@ -35,11 +50,13 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
   web:
     build:
       context: ..
-      dockerfile: apps/web/web.Dockerfile
+      dockerfile: infrastructure/docker/Dockerfile.web
     environment:
       API_INTERNAL_URL: http://api:4000/v1
       NEXT_PUBLIC_API_BASE: /api/v1

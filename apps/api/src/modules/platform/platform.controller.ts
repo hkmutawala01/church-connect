@@ -39,7 +39,7 @@ export class PlatformController {
 
   @Get('tenants/:id')
   @RequirePermissions('platform:tenants:read')
-  async tenantDetail(@Param('id') id: string) {
+  async tenantDetail(@Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
     return this.platformService.tenantDetail(id);
   }
 
@@ -48,7 +48,7 @@ export class PlatformController {
   @RequirePermissions('platform:tenants:write')
   async setStatus(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(statusSchema)) body: { status: 'active' | 'suspended' | 'pending' },
   ) {
     return this.platformService.setTenantStatus(id, body.status, user.id, user.email);
@@ -59,7 +59,7 @@ export class PlatformController {
   @RequirePermissions('platform:subscriptions:write')
   async changePlan(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(planChangeSchema)) body: { planCode: string },
   ) {
     return this.platformService.changePlan(id, body.planCode, user.id, user.email);
@@ -68,7 +68,7 @@ export class PlatformController {
   /** Full data export for the tenant (portability / offboarding). Audit-logged. */
   @Get('tenants/:id/export')
   @RequirePermissions('platform:tenants:write')
-  async exportTenant(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+  async exportTenant(@CurrentUser() user: AuthenticatedUser, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
     return this.platformService.exportTenantData(id, user.id, user.email);
   }
 
@@ -77,7 +77,7 @@ export class PlatformController {
   @RequirePermissions('platform:tenants:write')
   async offboard(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(offboardSchema)) body: { confirmSlug: string },
   ) {
     return this.platformService.offboardTenant(id, body.confirmSlug, user.id, user.email);
@@ -106,7 +106,7 @@ export class PlatformController {
 
   @Post('invoices/:id/paid')
   @RequirePermissions('platform:subscriptions:write')
-  async markInvoicePaid(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+  async markInvoicePaid(@CurrentUser() user: AuthenticatedUser, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
     return this.platformService.markInvoicePaid(id, user.id, user.email);
   }
 

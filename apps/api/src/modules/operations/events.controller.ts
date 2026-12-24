@@ -29,7 +29,7 @@ export class EventsController {
 
   @Get(':id')
   @RequirePermissions('events:read')
-  async detail(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
+  async detail(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
     return this.eventsService.detail(ctx.tenantId!, ctx.userId, id);
   }
 
@@ -46,7 +46,7 @@ export class EventsController {
   @RequirePermissions('events:write')
   async updateStatus(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(eventUpdateSchema.pick({ status: true }).partial())) body: { status?: string },
   ) {
     return this.eventsService.updateStatus(ctx.tenantId!, ctx.userId, id, body.status ?? 'published');
@@ -56,7 +56,7 @@ export class EventsController {
   @RequirePermissions('events:write')
   async register(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(registrationSchema)) body: { memberId: string },
   ) {
     return this.eventsService.register(ctx.tenantId!, ctx.userId, id, body.memberId);
@@ -66,7 +66,7 @@ export class EventsController {
   @RequirePermissions('events:write')
   async cancel(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(registrationSchema)) body: { memberId: string },
   ) {
     return this.eventsService.cancelRegistration(ctx.tenantId!, ctx.userId, id, body.memberId);
@@ -125,7 +125,7 @@ export class VolunteersController {
   @RequirePermissions('volunteers:write')
   async assign(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(z.object({ volunteerId: uuidSchema }))) body: { volunteerId: string },
   ) {
     return this.eventsService.assignShift(ctx.tenantId!, ctx.userId, id, body.volunteerId);
@@ -135,7 +135,7 @@ export class VolunteersController {
   @RequirePermissions('volunteers:write')
   async respond(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(z.object({ status: z.enum(['confirmed', 'declined']) }))) body: { status: 'confirmed' | 'declined' },
   ) {
     return this.eventsService.respondToAssignment(ctx.tenantId!, ctx.userId, id, body.status);

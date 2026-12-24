@@ -42,9 +42,25 @@ async function main() {
 
   const pool = new Pool({ connectionString: DB_OWNER_URL, max: 1 });
   try {
-    // Idempotent: clear leftovers from a previous run of the same slug.
-    await pool.query('DELETE FROM tenants WHERE slug = $1', [slug]);
-    await pool.query('DELETE FROM users WHERE email = $1', [ownerEmail]);
+    // Audit round 4, C4: onboarding must NEVER silently delete an existing
+    // church or user. Re-running for the same slug/email is an explicit,
+    // logged decision (ONBOARD_OVERWRITE=<slug>), not a default.
+    const existingTenant = await pool.query('SELECT id, name FROM tenants WHERE slug = $1', [slug]);
+    const existingUser = await pool.query('SELECT id, email FROM users WHERE email = $1', [ownerEmail]);
+    if (existingTenant.rowCount > 0 || existingUser.rowCount > 0) {
+      if (process.env.ONBOARD_OVERWRITE !== slug) {
+        console.error(
+          existingTenant.rowCount > 0
+            ? `A church with slug "${slug}" already exists (id ${existingTenant.rows[0].id}).`
+            : `A user with email "${ownerEmail}" already exists (id ${existingUser.rows[0].id}).`,
+        );
+        console.error('Refusing to delete existing data. Re-run with ONBOARD_OVERWRITE=<slug> to replace it deliberately.');
+        process.exit(1);
+      }
+      console.warn(`[onboard] ONBOARD_OVERWRITE set — replacing existing slug "${slug}" data.`);
+      await pool.query('DELETE FROM tenants WHERE slug = $1', [slug]);
+      await pool.query('DELETE FROM users WHERE email = $1', [ownerEmail]);
+    }
 
     // 1. Registry entry (pending until the platform console approves it).
     const tenant = await pool.query(

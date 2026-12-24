@@ -2,11 +2,11 @@ import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common
 import { ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
 import {
-  followupCreateSchema,
-  paginationSchema,
-  searchSchema,
-  visitorCreateSchema,
-} from '@church-connect/validation';
+ followupCreateSchema,
+ paginationSchema,
+ searchSchema,
+ visitorCreateSchema,
+ uuidSchema} from '@church-connect/validation';
 import { CurrentContext, RequirePermissions } from '../../common/auth.decorators';
 import type { TenantRequestContext } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
@@ -75,7 +75,7 @@ export class VisitorsController {
   @RequirePermissions('visitors:write')
   async completeFollowup(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(followupCompleteSchema)) body: { notes?: string },
   ) {
     return this.visitorsService.completeFollowup(ctx.tenantId!, ctx.userId, id, body?.notes);

@@ -654,11 +654,28 @@ describe('C8+N3+N4+N7: staff lifecycle (invite → role → suspend → deactiva
       );
       const tenantId = tenant.rows[0].id;
       await pool.query(
+        `INSERT INTO accounts (tenant_id, code, name, type) VALUES ($1, 'DRILL', 'Drill Cash', 'asset')`,
+        [tenantId],
+      );
+      await pool.query(
         `INSERT INTO journal_entries (tenant_id, entry_date, description, status) VALUES ($1, current_date, 'drill', 'posted')`,
         [tenantId],
       );
       // Direct deletes still raise (immutability), but the CASCADE from
       // deleting the tenant must succeed.
+      // H13 (round-4 remainder): NEW lines cannot be added to a POSTED
+      // entry — the immutability trigger now covers INSERT too.
+      await expect(
+        pool.query(
+          `INSERT INTO journal_lines (entry_id, account_id, debit)
+           SELECT e.id, a.id, 100
+             FROM journal_entries e, accounts a
+            WHERE e.tenant_id = $1 AND a.tenant_id = $1 AND e.status = 'posted'
+            LIMIT 1`,
+          [tenantId],
+        ),
+      ).rejects.toThrow(/immutable/);
+
       await pool.query('DELETE FROM tenants WHERE id = $1', [tenantId]);
       const left = await pool.query('SELECT 1 FROM tenants WHERE id = $1', [tenantId]);
       expect(left.rowCount).toBe(0);

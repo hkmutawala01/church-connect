@@ -69,7 +69,7 @@ export class MeController {
   }
 
   @Patch('notifications/:id/read')
-  async markNotificationRead(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
+  async markNotificationRead(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
     return this.meService.markNotificationRead(ctx.tenantId!, ctx.userId, id);
   }
 
@@ -92,7 +92,7 @@ export class MeController {
   }
 
   @Delete('devices/:id')
-  async removeDevice(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
+  async removeDevice(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
     await this.pushService.removeDevice(ctx.userId, id);
     return { ok: true };
   }
@@ -143,7 +143,7 @@ export class MeController {
   @HttpCode(201)
   async completeReadingDay(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') planId: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) planId: string,
     @Body(new ZodValidationPipe(completeDaySchema)) body: { dayNumber: number },
   ) {
     return this.meService.completeReadingDay(ctx.tenantId!, ctx.userId, planId, body.dayNumber);

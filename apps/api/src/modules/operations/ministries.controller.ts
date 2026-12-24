@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Post, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import { groupCreateSchema, memberRefSchema, ministryCreateSchema } from '@church-connect/validation';
+import { groupCreateSchema, memberRefSchema, ministryCreateSchema , uuidSchema} from '@church-connect/validation';
 import { CurrentContext, RequirePermissions } from '../../common/auth.decorators';
 import type { TenantRequestContext } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
@@ -25,7 +25,7 @@ export class MinistriesController {
 
   @Get(':id')
   @RequirePermissions('ministries:read')
-  async detail(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
+  async detail(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
     return this.ministriesService.ministryDetail(ctx.tenantId!, ctx.userId, id);
   }
 
@@ -42,7 +42,7 @@ export class MinistriesController {
   @RequirePermissions('ministries:write')
   async addMember(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(memberRefSchema)) body: { memberId: string; role?: string },
   ) {
     return this.ministriesService.addMinistryMember(ctx.tenantId!, ctx.userId, id, body.memberId, body.role);
@@ -52,8 +52,8 @@ export class MinistriesController {
   @RequirePermissions('ministries:write')
   async removeMember(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') id: string,
-    @Param('memberId') memberId: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+    @Param('memberId', new ZodValidationPipe(uuidSchema)) memberId: string,
   ) {
     return this.ministriesService.removeMinistryMember(ctx.tenantId!, ctx.userId, id, memberId);
   }
@@ -72,7 +72,7 @@ export class GroupsController {
 
   @Get(':id')
   @RequirePermissions('groups:read')
-  async detail(@CurrentContext() ctx: TenantRequestContext, @Param('id') id: string) {
+  async detail(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
     return this.ministriesService.groupDetail(ctx.tenantId!, ctx.userId, id);
   }
 
@@ -89,7 +89,7 @@ export class GroupsController {
   @RequirePermissions('groups:write')
   async addMember(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') id: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(memberRefSchema)) body: { memberId: string },
   ) {
     return this.ministriesService.addGroupMember(ctx.tenantId!, ctx.userId, id, body.memberId);
@@ -99,8 +99,8 @@ export class GroupsController {
   @RequirePermissions('groups:write')
   async removeMember(
     @CurrentContext() ctx: TenantRequestContext,
-    @Param('id') id: string,
-    @Param('memberId') memberId: string,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+    @Param('memberId', new ZodValidationPipe(uuidSchema)) memberId: string,
   ) {
     return this.ministriesService.removeGroupMember(ctx.tenantId!, ctx.userId, id, memberId);
   }

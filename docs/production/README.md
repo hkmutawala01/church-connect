@@ -171,7 +171,36 @@ Legend: **Implemented** (works end-to-end) · **Partial** (core path works, gaps
 | Church governance sign-off (roles, financial authority) | Pending |
 
 
-## Audit round 4 remediation (latest)
+## Audit round 4 — re-audit pass (latest)
+
+A line-by-line verification of the fourth audit report against the code
+found nine remaining items; all are now implemented and tested:
+- Monitoring remainder: `/v1/metrics` is restricted at the edge to the
+  scraper's CIDR (dedicated Ingress path, placeholder documented).
+- H13 closed: journal_lines triggers now cover INSERT — no new lines on a
+  posted entry (regression-tested).
+- C4 closed: onboarding refuses to delete an existing church/user unless
+  `ONBOARD_OVERWRITE=<slug>` is set explicitly.
+- C7 closed: pre-deploy migration Job added to k8s (Helm pre-install hook);
+  compose gained a one-shot migrate service the API waits on, and its image
+  paths now point at the real Dockerfiles.
+- M14 closed: backups read every table inside ONE REPEATABLE READ, READ
+  ONLY transaction (single consistent snapshot); restore refuses to DROP
+  any target whose name is not a scratch/drill database.
+- M5 closed: every `:id` route parameter (62 sites) is uuid-validated.
+- H22 closed: the web client silently refreshes once on a 401 and replays
+  the request — sessions no longer end at access-token expiry.
+- H23 closed: launching the mobile app offline keeps the stored session and
+  cached data; only a definitive auth rejection signs the device out.
+- C5 (CVE half): Next.js upgraded 15.5.4 → 15.5.31 (patched 15.5.x line);
+  production web build verified. The public giving page remains a
+  placeholder until per-tenant paybills (C6).
+
+Still open by design (feature-scale, tracked below): C1, C2, C3, C6, H5,
+H8, H9, H11, H12, H14, H15, H16, H19, H20, H21, M6, M7, M9, M10, M13, and
+the independent penetration test before release.
+
+## Audit round 4 remediation (previous)
 
 **New faults fixed (all 13 + 4 mediums, 162 checks green incl. a new
 N-fault regression battery):**
