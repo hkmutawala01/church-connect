@@ -111,11 +111,48 @@ async function main() {
     }
     await applyMigrations(process.env.DATABASE_OWNER_URL, drillAppUrl);
     console.log('[restore] schema + policies applied (role untouched — create-only bootstrap)');
-    // 3. Insert rows. `session_replication_role = replica` suspends FK
-    //    triggers — necessary because the schema contains legitimate FK
-    //    cycles (members ↔ branches). Integrity is re-verified afterwards.
-    const owner = createPool(process.env.DATABASE_OWNER_URL, 2);
-    await owner.query('SET session_replication_role = replica');
+    // 3. Insert rows. The schema contains legitimate FK cycles
+    //    (members ↔ branches), so no table order alone can satisfy every
+    //    constraint. The old approach suspended FK triggers with the
+    //    SUPERUSER-ONLY `session_replication_role = replica`; the deployment
+    //    owner (church_owner — BYPASSRLS, not a superuser) may not set it.
+    //    Instead: make every foreign key DEFERRABLE (a table-owner operation),
+    //    load inside ONE transaction with SET CONSTRAINTS ALL DEFERRED —
+    //    checks run once at COMMIT — and restore the constraints afterwards.
+    //    Integrity is re-verified in step 3b either way.
+    const owner = createPool(process.env.DATABASE_OWNER_URL, 1);
+    // The backup must REPLACE the database contents. The migrate step now
+    // syncs the permission catalog and role templates, so the scratch schema
+    // is NOT empty: loading the backup on top of it would leave rows (e.g.
+    // role_permissions) referencing ids whose parent rows were skipped by
+    // ON CONFLICT DO NOTHING. Truncate every public table first — the
+    // owner's own housekeeping tables (__policy_migrations, drizzle) are not
+    // application data and stay.
+    const tableList = await owner.query(`SELECT string_agg(format('%I', tablename), ', ') AS list
+       FROM pg_tables WHERE schemaname = 'public'`);
+    if (tableList.rows[0]?.list) {
+        await owner.query(`TRUNCATE TABLE ${tableList.rows[0].list} RESTART IDENTITY CASCADE`);
+    }
+    // USER triggers (ledger immutability, audit hooks) must not fire while the
+    // backup is reloaded — the data already satisfies their invariants.
+    // DISABLE TRIGGER USER is a table-OWNER operation (only TRIGGER ALL needs
+    // a superuser), so the restricted deployment owner can do it.
+    await owner.query(`DO $$ DECLARE r record; BEGIN
+    FOR r IN SELECT tablename AS tbl FROM pg_tables WHERE schemaname = 'public'
+    LOOP
+      EXECUTE format('ALTER TABLE %I DISABLE TRIGGER USER', r.tbl);
+    END LOOP;
+  END $$;`);
+    await owner.query(`DO $$ DECLARE r record; BEGIN
+    FOR r IN SELECT conrelid::regclass AS tbl, conname AS name
+              FROM pg_constraint
+             WHERE contype = 'f' AND connamespace = 'public'::regnamespace
+    LOOP
+      EXECUTE format('ALTER TABLE %s ALTER CONSTRAINT %I DEFERRABLE', r.tbl, r.name);
+    END LOOP;
+  END $$;`);
+    await owner.query('BEGIN');
+    await owner.query('SET CONSTRAINTS ALL DEFERRED');
     let inserted = 0;
     for (const table of backup.tables) {
         if (table.rows.length === 0)
@@ -150,8 +187,22 @@ async function main() {
             inserted += part.length;
         }
     }
-    await owner.query('SET session_replication_role = DEFAULT');
-    console.log(`[restore] ${inserted} rows inserted`);
+    await owner.query('COMMIT');
+    await owner.query(`DO $$ DECLARE r record; BEGIN
+    FOR r IN SELECT conrelid::regclass AS tbl, conname AS name
+              FROM pg_constraint
+             WHERE contype = 'f' AND connamespace = 'public'::regnamespace
+    LOOP
+      EXECUTE format('ALTER TABLE %s ALTER CONSTRAINT %I NOT DEFERRABLE', r.tbl, r.name);
+    END LOOP;
+  END $$;`);
+    await owner.query(`DO $$ DECLARE r record; BEGIN
+    FOR r IN SELECT tablename AS tbl FROM pg_tables WHERE schemaname = 'public'
+    LOOP
+      EXECUTE format('ALTER TABLE %I ENABLE TRIGGER USER', r.tbl);
+    END LOOP;
+  END $$;`);
+    console.log(`[restore] ${inserted} rows inserted (FK checks deferred to commit)`);
     // 3b. Referential integrity re-check now that triggers are active again.
     const orphans = await owner.query(`
     SELECT count(*)::text AS broken FROM members m

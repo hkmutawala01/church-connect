@@ -41,7 +41,39 @@ jobs:
         run: pnpm build
       - name: Typecheck
         run: pnpm typecheck
+      # Re-audit: "there is still no lint setup" — the flat config now
+      # gates every push (errors fatal; warnings tolerated at 100).
+      - name: Lint
+        run: pnpm lint -- --max-warnings 100
       - name: Apply migrations & policies
         run: pnpm db:migrate
       - name: Run tests (includes tenant-isolation suite)
         run: pnpm test
+
+  # Re-audit: "CI does not build or start the container images" — build
+  # both production images and boot the full Compose stack against an
+  # EMPTY database. The stack must come up healthy end to end: db-init
+  # creates the restricted owner (BYPASSRLS), migrate runs under
+  # production settings (DEMO_MODE=false), then the API and the web app
+  # answer on their published ports.
+  containers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Build packages (consumed by the image build stages)
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Build the production images and boot the full stack against an empty database
+        run: docker compose -f infrastructure/compose.yaml up -d --wait --build
+      - name: Health checks (API + web on their published ports)
+        run: |
+          curl -sf http://127.0.0.1:4000/v1/health
+          curl -sf -o /dev/null http://127.0.0.1:3000/
+          echo "full container stack healthy"

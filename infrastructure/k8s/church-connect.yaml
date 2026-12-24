@@ -105,9 +105,26 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
+        # N7 (re-audit): the sermon-storage PVC is written by the pod —
+        # without fsGroup the mounted directory keeps the provisioner's
+        # group and writes fail with EACCES on most storage classes.
+        fsGroup: 1000
       volumes:
         - name: sermon-storage
           persistentVolumeClaim: { claimName: sermon-storage }
+      # Re-audit (migration ordering): schema + policy migrations run as an
+      # initContainer of the API Deployment, ALWAYS at the API's own image
+      # tag — plain `kubectl apply` could not be relied on to run a separate
+      # Job first, and the old Job drifted to :latest. Idempotent (drizzle
+      # records applied migrations, policies are name-recorded), so it is
+      # safe on every pod start and on rollbacks.
+      initContainers:
+        - name: migrate
+          image: ghcr.io/hkmutawala01/church-connect-api:0.2.0
+          command: ["node", "packages/database/dist-scripts/scripts/migrate.js"]
+          envFrom:
+            - configMapRef: { name: church-connect-config }
+            - secretRef: { name: church-connect-secrets }
       containers:
         - name: api
           # Immutable release tag — rollouts and rollbacks are explicit and
@@ -297,6 +314,11 @@ spec:
           labels: { app: backup }
         spec:
           restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            # N7 (re-audit): the backup-storage PVC must be writable.
+            fsGroup: 1000
           volumes:
             - name: backup-storage
               persistentVolumeClaim: { claimName: backup-storage }
@@ -347,28 +369,3 @@ spec:
           - path: /v1/metrics
             pathType: Prefix
             backend: { service: { name: api, port: { number: 4000 } } }
-
----
-# C7 (audit round 4): schema + policy migrations run as a pre-deploy Job.
-# Idempotent — drizzle records applied migrations, policies are
-# name-recorded. Helm users: the hook annotations order it before the API
-# Deployment rolls out; plain kubectl users: apply this file first.
-apiVersion: batch/v1
-kind: Job
-metadata:
-  name: church-connect-migrate
-  namespace: church-connect
-  annotations:
-    "helm.sh/hook": pre-install, pre-upgrade
-    "helm.sh/hook-weight": "-5"
-spec:
-  backoffLimit: 3
-  template:
-    spec:
-      restartPolicy: Never
-      containers:
-        - name: migrate
-          image: ghcr.io/hkmutawala01/church-connect-api:latest
-          command: ["node", "packages/database/dist-scripts/scripts/migrate.js"]
-          envFrom:
-            - secretRef: { name: church-connect-secrets }

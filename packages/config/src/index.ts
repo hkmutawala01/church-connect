@@ -25,6 +25,13 @@ const envSchema = z.object({
   ENCRYPTION_KEY: z.string().min(16).optional(),
   DEMO_MODE: booleanish,
   STORAGE_DIR: z.string().min(1).default('./.data/storage'),
+  /** N4 (re-audit): SMTP connection string. When set, verification, reset
+   * and invitation emails are really delivered; production REFUSES the
+   * flows outright when it is missing. */
+  SMTP_URL: z.string().min(1).optional(),
+  MAIL_FROM: z.string().min(1).default('Church Connect <no-reply@churchconnect.example>'),
+  /** Public web-app URL used to build links in emails. */
+  APP_URL: z.string().url().default('http://localhost:3000'),
 });
 
 export interface AppConfig extends z.infer<typeof envSchema> {

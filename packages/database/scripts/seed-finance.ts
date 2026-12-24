@@ -123,7 +123,7 @@ export async function seedFinance(db: Db, input: FinanceSeedInput): Promise<void
   const channels: (keyof typeof CHANNEL_ACCOUNT)[] = ['cash', 'cash', 'mobile_money', 'mobile_money', 'mobile_money', 'bank'];
 
   const today = new Date();
-  let receiptSeq = 0;
+  const receiptSeq = 0;
   const donationValues: (typeof donations.$inferInsert)[] = [];
   for (let daysAgo = 180; daysAgo >= 0; daysAgo -= 1) {
     const d = new Date(today);

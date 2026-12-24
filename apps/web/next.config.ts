@@ -6,12 +6,26 @@ const nextConfig: NextConfig = {
   // The API server runs behind this app: browser requests go to the
   // same origin under /api/v1 and are proxied to the NestJS service.
   async rewrites() {
-    return [
-      {
-        source: '/api/v1/:path*',
-        destination: `${apiInternal}/:path*`,
-      },
-    ];
+    return {
+      // Re-audit (metrics exposure): the general /api/v1 proxy must NOT
+      // forward /api/v1/metrics — that would bypass the dedicated metrics
+      // Ingress' network restriction. Rewrite the path to a nonexistent
+      // route so it 404s at the web tier.
+      beforeFiles: [
+        {
+          source: '/api/v1/metrics/:path*',
+          destination: '/api/v1/metrics-blocked/:path*',
+        },
+        { source: '/api/v1/metrics', destination: '/api/v1/metrics-blocked' },
+      ],
+      afterFiles: [
+        {
+          source: '/api/v1/:path*',
+          destination: `${apiInternal}/:path*`,
+        },
+      ],
+      fallback: [],
+    };
   },
   // The preview gateway forwards a different host header in development.
   allowedDevOrigins: ['127.0.0.1', 'localhost', '*.space-z.ai'],

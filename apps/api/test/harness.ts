@@ -10,6 +10,7 @@ import { Pool } from 'pg';
 import { inject } from 'vitest';
 import { AppModule } from '../src/app.module';
 import { DARAJA_CLIENT_OVERRIDE } from '../src/modules/finance/daraja.client';
+import { MAIL_TRANSPORT_OVERRIDE, type MailTransport } from '../src/common/mail.service';
 import type { DarajaClient } from '../src/modules/finance/daraja.client';
 
 export const DEMO_PASSWORD = 'Demo!1234';
@@ -31,7 +32,7 @@ let ipCounter = 1;
  * claims, outage fail-closed) without real Safaricom traffic.
  */
 export async function bootApp(
-  opts?: { darajaClient?: DarajaClient; trustProxy?: 'loopback' | 'off' },
+  opts?: { darajaClient?: DarajaClient; trustProxy?: 'loopback' | 'off'; mailTransport?: MailTransport },
 ): Promise<INestApplication> {
   // Guard: the app MUST run against the dedicated API test database the
   // global setup created — never a development database.
@@ -41,6 +42,9 @@ export async function bootApp(
   let builder = Test.createTestingModule({ imports: [AppModule] });
   if (opts?.darajaClient) {
     builder = builder.overrideProvider(DARAJA_CLIENT_OVERRIDE).useValue(opts.darajaClient);
+  }
+  if (opts?.mailTransport) {
+    builder = builder.overrideProvider(MAIL_TRANSPORT_OVERRIDE).useValue(opts.mailTransport);
   }
   const moduleRef = await builder.compile();
   const app = moduleRef.createNestApplication();

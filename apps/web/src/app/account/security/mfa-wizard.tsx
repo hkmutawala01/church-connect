@@ -176,7 +176,6 @@ export function MfaWizard() {
           <div className="px-5 pb-5">
             <div className="flex flex-col sm:flex-row gap-6 items-start">
               {phase.qr ? (
-                /* eslint-disable-next-line @next/next/no-img-element */
                 <img
                   src={phase.qr}
                   alt="Two-factor QR code"

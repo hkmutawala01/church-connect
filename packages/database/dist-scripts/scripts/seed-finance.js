@@ -94,7 +94,7 @@ async function seedFinance(db, input) {
     };
     const channels = ['cash', 'cash', 'mobile_money', 'mobile_money', 'mobile_money', 'bank'];
     const today = new Date();
-    let receiptSeq = 0;
+    const receiptSeq = 0;
     const donationValues = [];
     for (let daysAgo = 180; daysAgo >= 0; daysAgo -= 1) {
         const d = new Date(today);

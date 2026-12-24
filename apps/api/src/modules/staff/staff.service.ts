@@ -27,9 +27,12 @@ import {
   userProfiles,
   userRoles,
   users,
+  tenants,
 } from '@church-connect/database';
+import { permissions as permKeys, rolePermissions as rolePermJoin, roles as rolesTable } from '@church-connect/database';
 import { DB } from '../../common/tokens';
 import { AuditService } from '../../common/audit.service';
+import { MailService, staffInviteMessage } from '../../common/mail.service';
 
 /** Invitation lifetime: one week (audit round 3, C8). */
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -46,6 +49,7 @@ export class StaffService {
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly audit: AuditService,
+    private readonly mail: MailService,
   ) {}
 
   private get secret(): string {
@@ -175,6 +179,9 @@ export class StaffService {
     input: { email: string; roleKey: string },
     actorPermissions: Set<string>,
   ): Promise<{ id: string; email: string; roleKey: string; expiresAt: string; token?: string }> {
+    // N4 (re-audit): production refuses to mint an invitation that could
+    // never reach its recipient.
+    this.mail.assertConfiguredForProduction();
     const role = await this.assertGrantableRole(tenantId, input.roleKey, actorPermissions);
 
     // One outstanding invitation per email per tenant.
@@ -219,6 +226,14 @@ export class StaffService {
       resourceId: invite.id,
       metadata: { email: input.email, roleKey: input.roleKey, expiresAt: expiresAt.toISOString() },
     });
+
+    // N4 (re-audit): the invitation is DELIVERED — the token reaches the
+    // invitee by email (SMTP in production, injected transport in tests,
+    // logged in development).
+    const [church] = await runAsTenant(this.db, tenantId, async (tx) =>
+      tx.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, tenantId)).limit(1),
+    );
+    await this.mail.send(staffInviteMessage(input.email.toLowerCase(), church?.name ?? 'your church', token));
 
     return {
       id: invite.id,
@@ -464,6 +479,27 @@ export class StaffService {
 
     // N3: containment — only roles whose permissions the actor already holds.
     const role = await this.assertGrantableRole(tenantId, input.roleKey, actorPermissions);
+
+    // Re-audit (demotion guard): the actor must also hold every permission
+    // of the target's CURRENT role. The old check covered only the new role,
+    // so an administrator could demote a senior pastor — changing someone
+    // whose pastoral and safeguarding access exceeded their own.
+    const currentPerms = await runWithContext(this.db, { userId: actorId, tenantId }, async (tx) =>
+      tx
+        .selectDistinct({ key: permKeys.key })
+        .from(userRoles)
+        .innerJoin(rolesTable, eq(rolesTable.id, userRoles.roleId))
+        .innerJoin(rolePermJoin, eq(rolePermJoin.roleId, rolesTable.id))
+        .innerJoin(permKeys, eq(permKeys.id, rolePermJoin.permissionId))
+        .where(and(eq(userRoles.tenantId, tenantId), eq(userRoles.userId, targetUserId))),
+    );
+    const exceeding = currentPerms.map((r) => r.key).filter((key) => !actorPermissions.has(key));
+    if (exceeding.length > 0) {
+      throw new ForbiddenException(
+        "This person's current role has permissions you do not hold (e.g. pastoral, welfare or " +
+          "safeguarding access) — another owner or administrator must make this change.",
+      );
+    }
 
     await runAsTenant(this.db, tenantId, async (tx) => {
       // Replace their single role for this tenant (audit the change).

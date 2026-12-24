@@ -137,7 +137,7 @@ Legend: **Implemented** (works end-to-end) · **Partial** (core path works, gaps
 | Security & data protection plan | Implemented | SECURITY.md |
 | Kenya readiness checklist + DPIA draft | Implemented | KENYA-READINESS.md |
 | Penetration test | Pending | Release gate |
-| Push notification relay | Pending | In-app only today |
+| Push notification relay | Implemented (stub) | Live delivery pending `EXPO_PUSH_ACCESS_TOKEN`; without it pushes are honestly skipped |
 
 ## Remaining roadmap
 
@@ -145,7 +145,7 @@ Legend: **Implemented** (works end-to-end) · **Partial** (core path works, gaps
 | --- | --- |
 | Public church self-registration & verification workflow | Planned |
 | Phone-number login | Planned |
-| Email / SMS channel adapters (SMTP mailer for verification/reset links) | Planned — dev/test surfaces tokens in responses/logs, production requires an adapter |
+| Email / SMS channel adapters | SMTP adapter implemented (N4) — `SMTP_URL`/`MAIL_FROM`/`APP_URL`; production refuses mail flows without it; SMS still planned |
 | Live push delivery | Pending `EXPO_PUSH_ACCESS_TOKEN` (relay implemented + integration-tested) |
 
 ## Controlled documents in this pack
@@ -170,6 +170,58 @@ Legend: **Implemented** (works end-to-end) · **Partial** (core path works, gaps
 | Backup + restore drill | Implemented & PASSED | Restores verified (RLS intact, ledger balanced); OFF-SITE copy is the operator step still open |
 | Church governance sign-off (roles, financial authority) | Pending |
 
+
+## Technical re-audit (latest)
+
+Every finding from the re-audit of this upload is closed, and each is
+verified the way the auditor verified it — including a new drill that
+runs install, backup and restore as the RESTRICTED owner (the way
+Compose configures it), which previously no check exercised:
+
+- N1: the compiled migrate step now resolves drizzle/ + policies/ in the
+  image layout (`scripts/env.ts` walks up to the real package root), and
+  the Compose migrate service sets `DEMO_MODE=false` explicitly (the
+  config layer defaults it to `true`, which production validation refuses).
+  The restricted-owner drill reproduces BOTH: without DEMO_MODE the
+  shipped step refuses; with it, it succeeds.
+- N2: the backup refuses to run under a role that cannot bypass
+  row-level security (a superuser-or-BYPASSRLS check) — no more silently
+  truncated backups. The drill backs up as church_owner and compares
+  per-table row counts against the superuser's view: all 2,620 rows,
+  identical.
+- N3: church_owner is created CREATEROLE + CREATEDB + BYPASSRLS (still
+  NOT a superuser) — role sync and policy application succeed under it.
+- The restore drill was ALSO made owner-compatible: FK cycles load with
+  deferrable constraints inside one transaction (instead of the
+  superuser-only `session_replication_role`), user triggers are disabled
+  around the load, and the restore now TRUNCATEs first (the round-5 role
+  sync pre-populates permissions; merging produced dangling role
+  references — caught by the new drill).
+- N4: an SMTP adapter (nodemailer) delivers verification, password-reset
+  and staff-invitation emails (`SMTP_URL`, `MAIL_FROM`, `APP_URL`);
+  production refuses those flows loudly when no transport is configured;
+  dev/test log recipient+subject (never token links) and a capture
+  transport asserts delivery end to end (mail.test.ts).
+- N5: the MFA-required list now names real permission keys — including
+  the sensitive READS (pastoral, prayer, welfare, children,
+  safeguarding, giving, accounting, expenses). mfa-required.test.ts
+  proves every key exists in the catalog and every confidential role is
+  gated.
+- N6: Compose passes `API_INTERNAL_URL` as the web image's BUILD
+  argument (Next.js serialises rewrites into routes-manifest at build
+  time).
+- N7: `fsGroup: 1000` on the sermon-storage and backup-storage volumes
+  (and a runAsUser security context on the backup CronJob).
+- Smaller gaps: role changes now check the TARGET's current privileges
+  (an administrator can no longer demote a senior pastor); the web proxy
+  no longer forwards /api/v1/metrics; migrations run as an API
+  initContainer at the API's own pinned image tag (plain `kubectl apply`
+  ordering is guaranteed); CI builds and boots the full container stack
+  against an empty database plus a lint job (eslint flat config, 0
+  errors); the register's push-relay contradiction is reconciled.
+
+Still external (unchanged): independent penetration test, live M-Pesa
+sandbox test, ODPC registration — release gates, not code.
 
 ## Audit round 5 — follow-up report (latest)
 

@@ -539,6 +539,41 @@ describe('H21: invoice reruns skip the invoiced and invoice the rest', () => {
   });
 });
 
+describe('Re-audit: role changes respect the TARGET\'s current privileges', () => {
+  let app: INestApplication;
+  beforeAll(async () => {
+    app = await bootApp();
+  });
+  afterAll(async () => {
+    await app?.close();
+  });
+
+  it('REFUSES an administrator demoting the senior pastor (pastoral access exceeds their own)', async () => {
+    // The senior pastor holds pastoral:write / welfare:approve /
+    // children:override — permissions the church administrator does not.
+    // The old check covered only the NEW role, so the demotion succeeded.
+    const admin = await loginAs(app, 'admin@hkm.example', tenants.hkm);
+    const pastor = await loginAs(app, 'seniorpastor@hkm.example', tenants.hkm);
+        // church_administrator is fully within the admin's own permissions, so
+    // the OLD check (new-role containment) passes — only the NEW guard on
+    // the TARGET's current privileges rejects it.
+    const res = await authed(app, admin).patch(`/v1/staff/${pastor.userId}/role`, {
+      roleKey: 'church_administrator',
+    });
+    expect(res.status).toBe(403);
+    expect(res.body.message ?? res.body.error?.message ?? '').toMatch(/permissions you do not hold/i);
+  });
+
+  it('still allows managing staff whose privileges the actor holds (children worker, by an owner)', async () => {
+    const owner = await loginAs(app, 'owner@hkm.example', tenants.hkm);
+    const worker = await loginAs(app, 'children@hkm.example', testTenants.hkm);
+    const res = await authed(app, owner).patch(`/v1/staff/${worker.userId}/role`, {
+      roleKey: 'children_ministry_worker',
+    });
+        expect(res.status).toBe(200);
+  });
+});
+
 describe('R1: MFA verification is a property of the SESSION, not of refresh', () => {
   let app: INestApplication;
   beforeAll(async () => {

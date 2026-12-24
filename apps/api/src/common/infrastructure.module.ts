@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import type { Pool } from 'pg';
 import { loadAppConfig, type AppConfig } from '@church-connect/config';
+import { MailService, MAIL_TRANSPORT_OVERRIDE } from './mail.service';
 import { createDb, createPool, type Db } from '@church-connect/database';
 import { AuditService } from './audit.service';
 import { RateLimitService } from './rate-limit.service';
@@ -34,8 +35,10 @@ import { APP_CONFIG, PG_POOL, DB } from './tokens';
     AuditService,
     RateLimitService,
     MetricsService,
+    MailService,
+    { provide: MAIL_TRANSPORT_OVERRIDE, useValue: null },
   ],
-  exports: [APP_CONFIG, PG_POOL, DB, AuditService, RateLimitService, MetricsService],
+  exports: [APP_CONFIG, PG_POOL, DB, AuditService, RateLimitService, MetricsService, MailService],
 })
 export class InfrastructureModule implements OnModuleDestroy {
   constructor(@Inject(PG_POOL) private readonly pool: Pool) {}

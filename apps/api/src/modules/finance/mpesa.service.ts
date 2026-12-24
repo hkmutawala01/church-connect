@@ -265,7 +265,7 @@ export class MpesaService {
     // it instead of being dropped (the completion path is itself idempotent
     // via the status re-check).
     const payloadHash = createHash('sha256').update(JSON.stringify(rawBody)).digest('hex');
-    let firstSeen = await runAsTenant(this.db, tenantId, async (tx) => {
+    const firstSeen = await runAsTenant(this.db, tenantId, async (tx) => {
       try {
         await tx.insert(paymentCallbacks).values({
           tenantId,

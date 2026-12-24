@@ -68,11 +68,21 @@ async function main() {
         console.warn('[backup] WARNING — writing an UNENCRYPTED backup (no ENCRYPTION_KEY). Never do this in production.');
     }
     const { createPool } = await Promise.resolve().then(() => __importStar(require('../src/client')));
+    const pool = createPool(process.env.DATABASE_OWNER_URL, 1);
+    // N2 (re-audit): with forced row-level security, an owner WITHOUT
+    // BYPASSRLS silently sees only the platform-visible rows — a "successful"
+    // backup of 94 of 2,620 rows. Refuse to write such a backup: the backup
+    // role must be a superuser or hold BYPASSRLS (see the deployment notes —
+    // church_owner is created that way).
+    const me = await pool.query('SELECT (rolsuper OR rolbypassrls) AS bypass FROM pg_roles WHERE rolname = current_user');
+    if (!me.rows[0]?.bypass) {
+        throw new Error(`Backup role '${process.env.PGUSER ?? 'owner'}' cannot bypass row-level security — ` +
+            'the backup would be silently incomplete. Use a role with BYPASSRLS (church_owner).');
+    }
     // M14 (audit round 4): a single REPEATABLE READ, READ ONLY transaction
     // gives every table dump the SAME snapshot — without it, concurrent
     // writes between per-table SELECTs tear the backup (e.g. a donation row
     // whose journal entry is missing).
-    const pool = createPool(process.env.DATABASE_OWNER_URL, 1);
     await pool.query('BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY');
     // User tables in the public schema, dependency-ordered via a simple
     // topological sort over foreign keys (restores can insert in the same order).

@@ -54,6 +54,7 @@ import type {
 } from '@church-connect/types';
 import { DB } from '../../common/tokens';
 import { AuditService } from '../../common/audit.service';
+import { MailService, passwordResetMessage, verifyEmailMessage } from '../../common/mail.service';
 
 interface IssuedTokens {
   tokens: AuthTokens;
@@ -107,6 +108,7 @@ export class AuthService {
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly audit: AuditService,
+    private readonly mail: MailService,
   ) {}
 
   private get secret(): string {
@@ -160,6 +162,9 @@ export class AuthService {
     user: SessionUser;
     verification: { required: true; token?: string; expiresAt: string };
   }> {
+    // N4 (re-audit): in production, refuse to create an account whose
+    // verification email could never be delivered.
+    this.mail.assertConfiguredForProduction();
     const existing = await this.db
       .select({ id: users.id })
       .from(users)
@@ -191,6 +196,10 @@ export class AuthService {
     });
 
     const { token, expiresAt } = await this.createActionToken(user.id, 'email_verify', EMAIL_VERIFY_TTL_MS);
+    // N4 (re-audit): the verification link is actually DELIVERED — via
+    // SMTP when configured (production), to the injected transport in
+    // tests, or logged (recipient/subject only) in development.
+    await this.mail.send(verifyEmailMessage(user.email, `${input.firstName} ${input.lastName}`, token));
     // Audit round 4, N9: tokens are NEVER written to logs in any
     // environment. Outside production the response carries it (no mailer
     // in dev/demo); production delivers it by email only.
@@ -868,7 +877,11 @@ export class AuthService {
       .where(eq(users.email, input.email.toLowerCase()))
       .limit(1);
     if (user && user.status === 'active') {
+      // N4 (re-audit): a reset link that cannot be delivered must not be
+      // minted (production without SMTP refuses loudly).
+      this.mail.assertConfiguredForProduction();
       const { token, expiresAt } = await this.createActionToken(user.id, 'password_reset', PASSWORD_RESET_TTL_MS);
+      await this.mail.send(passwordResetMessage(user.email, token));
       await this.audit.record({
         action: 'auth.password_reset_requested',
         actorId: user.id,

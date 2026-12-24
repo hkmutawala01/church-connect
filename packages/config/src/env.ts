@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DEV_DATABASE_URL, DEV_DATABASE_OWNER_URL, DEVELOPMENT_JWT_SECRET } from './constants';
@@ -39,7 +40,7 @@ export function loadDevelopmentEnv(repoRoot: string): void {
     }
     process.env.DATABASE_URL ??= DEV_DATABASE_URL;
     process.env.DATABASE_OWNER_URL ??= DEV_DATABASE_OWNER_URL;
-    process.env.ENCRYPTION_KEY ??= require('crypto').createHash('sha256').update('church-connect-development-encryption-key').digest('hex');
+    process.env.ENCRYPTION_KEY ??= createHash('sha256').update('church-connect-development-encryption-key').digest('hex');
     process.env.JWT_SECRET ??= DEVELOPMENT_JWT_SECRET;
     process.env.DEMO_MODE ??= 'true';
     process.env.STORAGE_DIR ??= path.join(repoRoot, '.data', 'storage');

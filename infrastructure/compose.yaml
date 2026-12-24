@@ -42,9 +42,13 @@ services:
         psql -h db -U postgres -d church_connect -v ON_ERROR_STOP=1 <<'SQL'
         DO $$ BEGIN
           IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'church_owner') THEN
-            CREATE ROLE church_owner LOGIN PASSWORD 'local-owner-compose-only' CREATEROLE;
+            -- N3/N2 (re-audit): BYPASSRLS, NOT superuser. Forced row-level
+            -- security applies even to the table owner, so without this the
+            -- migrate step could not sync the roles table and the backup
+            -- would silently save only the platform-visible rows.
+            CREATE ROLE church_owner LOGIN PASSWORD 'local-owner-compose-only' CREATEROLE BYPASSRLS;
           ELSE
-            ALTER ROLE church_owner LOGIN PASSWORD 'local-owner-compose-only' CREATEROLE;
+            ALTER ROLE church_owner LOGIN PASSWORD 'local-owner-compose-only' CREATEROLE BYPASSRLS;
           END IF;
         END $$;
         ALTER DATABASE church_connect OWNER TO church_owner;
@@ -59,6 +63,9 @@ services:
     environment:
       DATABASE_URL: postgres://church_app:local-app-compose-only@db:5432/church_connect
       DATABASE_OWNER_URL: postgres://church_owner:local-owner-compose-only@db:5432/church_connect
+      # N1 (re-audit): DEMO_MODE is set explicitly — the config layer
+      # defaults it to 'true', and production validation then REFUSES to run.
+      DEMO_MODE: "false"
       NODE_ENV: production
       JWT_SECRET: local-compose-secret-not-for-production-0000
       ENCRYPTION_KEY: local-compose-enc-key-0123456789abcdef
@@ -91,6 +98,11 @@ services:
     build:
       context: ..
       dockerfile: infrastructure/docker/Dockerfile.web
+      args:
+        # N6 (re-audit): Next.js serialises /api/v1 rewrites into
+        # .next/routes-manifest.json at BUILD time — a runtime env alone
+        # leaves the built app calling 127.0.0.1:4000.
+        API_INTERNAL_URL: http://api:4000/v1
     environment:
       API_INTERNAL_URL: http://api:4000/v1
       NEXT_PUBLIC_API_BASE: /api/v1

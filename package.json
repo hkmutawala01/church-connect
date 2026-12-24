@@ -20,11 +20,14 @@
     "db:down": "turbo run db:down",
     "db:migrate": "turbo run migrate",
     "db:seed": "turbo run seed",
-    "db:reset": "turbo run reset"
+    "db:reset": "turbo run reset",
+    "lint": "eslint ."
   },
   "devDependencies": {
+    "eslint": "^10.17.0",
     "turbo": "^2.3.3",
-    "typescript": "^5.7.2"
+    "typescript": "^5.7.2",
+    "typescript-eslint": "^8.77.0"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
