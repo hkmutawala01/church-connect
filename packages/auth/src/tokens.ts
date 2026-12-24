@@ -7,7 +7,12 @@ import { SignJWT, jwtVerify } from 'jose';
  * of truth for access decisions.
  */
 
-export interface AccessTokenClaims {
+/** Set when the session was issued after a completed MFA step (N10). */
+export interface MfaClaim {
+  mfaVerified?: boolean;
+}
+
+export interface AccessTokenClaims extends MfaClaim {
   /** User id. */
   sub: string;
   email: string;

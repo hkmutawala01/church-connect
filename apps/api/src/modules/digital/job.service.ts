@@ -27,6 +27,7 @@ import { PushService } from './push.service';
 @Injectable()
 export class JobService implements OnModuleInit, OnModuleDestroy {
   private timer: NodeJS.Timeout | null = null;
+  private pruneTimer: NodeJS.Timeout | null = null;
   private processing = false;
   private readonly logger = new Logger(JobService.name);
 
@@ -39,6 +40,15 @@ export class JobService implements OnModuleInit, OnModuleDestroy {
   onModuleInit(): void {
     // Worker loop: poll every 3 seconds.
     this.timer = setInterval(() => void this.tick(), 3000);
+    // Audit round 4, M8: expired rate-limit windows pile up forever without
+    // a cleaner — prune them periodically (the table is small, the sweep is
+    // cheap, and failures never break the job loop).
+    this.pruneTimer = setInterval(() => {
+      void this.db
+        .execute(sql`DELETE FROM rate_limit_counters WHERE window_start < now() - interval '1 day'`)
+        .catch((error: unknown) => this.logger?.warn?.(`rate-limit prune failed: ${String(error)}`));
+    }, 60 * 60 * 1000);
+    this.pruneTimer.unref?.();
     // Daily automation scheduler (idempotent: one job per calendar day).
     void this.ensureDailyAutomations();
   }
@@ -94,7 +104,17 @@ export class JobService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  /** H18: any database error inside the tick is contained here — the worker
+   * keeps serving; the error is logged, never thrown into the interval. */
   private async tick(): Promise<void> {
+    try {
+      await this.runTick();
+    } catch (error) {
+      console.error('[jobs] tick failed (worker continues):', error instanceof Error ? error.message : error);
+    }
+  }
+
+  private async runTick(): Promise<void> {
     if (this.processing) return;
     this.processing = true;
     try {

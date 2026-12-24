@@ -28,7 +28,15 @@ export function loadDevelopmentEnv(repoRoot: string): void {
     delete process.env.DATABASE_URL;
   }
   if (process.env.NODE_ENV !== 'production') {
-    process.env.NODE_ENV ??= 'development';
+    // Audit round 4, M11: no silent 'development' default — a deployed
+    // process that forgot NODE_ENV must fail loudly instead of quietly
+    // enabling development conveniences. (Dev/test entrypoints set it
+    // explicitly; the Docker images set production.)
+    if (!process.env.NODE_ENV) {
+      throw new Error(
+        'NODE_ENV is not set — refusing to guess. Set NODE_ENV=production (deployments) or development/test (local).',
+      );
+    }
     process.env.DATABASE_URL ??= DEV_DATABASE_URL;
     process.env.DATABASE_OWNER_URL ??= DEV_DATABASE_OWNER_URL;
     process.env.ENCRYPTION_KEY ??= require('crypto').createHash('sha256').update('church-connect-development-encryption-key').digest('hex');

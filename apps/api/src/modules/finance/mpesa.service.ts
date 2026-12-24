@@ -28,7 +28,7 @@
  * to ask, so the callback is the (trusted-by-construction) confirmation.
  */
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
-import { and, desc, eq, lt } from 'drizzle-orm';
+import { and, desc, eq, lt, sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import {
   type Db,
@@ -654,7 +654,11 @@ export class MpesaService {
     if (!transactionId) return { ResultCode: 0, ResultDesc: 'Accepted (unrecognised payload)' };
 
     const reversal = await runAsTenant(this.db, tenantId, async (tx) => {
-      const [row] = await tx
+      // Audit round 4 (reversal retry): a SECOND reversal attempt for the
+      // same transaction creates its own `requested` row with the same
+      // providerTxnId. Match the LIVE attempt first — the old failed row
+      // must never swallow the new attempt's genuine result.
+      const rows = await tx
         .select({
           id: paymentReversals.id,
           status: paymentReversals.status,
@@ -667,16 +671,18 @@ export class MpesaService {
             eq(paymentReversals.providerTxnId, transactionId),
           ),
         )
-        .limit(1);
-      return row;
+        .orderBy(sql`CASE ${paymentReversals.status} WHEN 'requested' THEN 0 WHEN 'completed' THEN 1 ELSE 2 END`, paymentReversals.createdAt);
+      return rows[0] ?? null;
     });
     if (!reversal) return { ResultCode: 0, ResultDesc: 'Accepted (unknown transaction)' };
     if (reversal.status === 'completed') return { ResultCode: 0, ResultDesc: 'Accepted (already completed)' };
     if (reversal.status === 'failed') return { ResultCode: 0, ResultDesc: 'Accepted (already failed)' };
 
-    // Provider binding: a reversal we requested through Daraja carries a
-    // stored OriginatorConversationID that the genuine result echoes back.
-    if (reversal.originatorConversationId && originatorConversationId !== reversal.originatorConversationId) {
+    // Provider binding (fail closed): a reversal requested through Daraja
+    // carries a stored OriginatorConversationID that the genuine result
+    // echoes back. WITHOUT a stored conversation ID the result is
+    // UNVERIFIABLE — it is held, never applied (audit round 4).
+    if (!reversal.originatorConversationId || originatorConversationId !== reversal.originatorConversationId) {
       await this.audit.record({
         action: 'payments.mpesa.reversal_result_unverified',
         tenantId,
@@ -686,7 +692,7 @@ export class MpesaService {
           transactionId,
           resultCode,
           resultDesc,
-          reason: 'originator_conversation_mismatch',
+          reason: reversal.originatorConversationId ? 'originator_conversation_mismatch' : 'no_stored_conversation_binding',
           storedOriginatorConversationId: reversal.originatorConversationId,
         },
       });

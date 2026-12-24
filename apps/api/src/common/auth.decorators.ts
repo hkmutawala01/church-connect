@@ -29,6 +29,8 @@ export interface AuthenticatedUser {
   isPlatformUser: boolean;
   /** Session id (refresh-token session). */
   sessionId: string;
+  /** True when the access token was issued after a completed MFA step (N10). */
+  mfaVerified?: boolean;
 }
 
 export interface TenantRequestContext {

@@ -24,7 +24,10 @@ const statusChangeSchema = z.object({
 
 const acceptInviteSchema = z.object({
   token: z.string().min(20).max(200),
-  password: z.string().min(10).max(128),
+  // For an EXISTING account this is the account's CURRENT password (legacy
+  // accounts may be shorter than the new-account minimum); new accounts are
+  // nudged to ≥10 by the page copy and re-hashed at the current work factor.
+  password: z.string().min(8).max(128),
   firstName: z.string().trim().min(1).max(80),
   lastName: z.string().trim().min(1).max(80),
 });
@@ -62,16 +65,16 @@ export class StaffController {
   }
 
   @Post('invites')
-  @RequirePermissions('members:write')
+  @RequirePermissions('staff:manage')
   async createInvite(
     @CurrentContext() ctx: TenantRequestContext,
     @Body(new ZodValidationPipe(inviteCreateSchema)) body: z.infer<typeof inviteCreateSchema>,
   ) {
-    return this.staffService.createInvite(ctx.tenantId!, ctx.userId, body);
+    return this.staffService.createInvite(ctx.tenantId!, ctx.userId, body, ctx.permissions);
   }
 
   @Delete('invites/:id')
-  @RequirePermissions('members:write')
+  @RequirePermissions('staff:manage')
   async revokeInvite(
     @CurrentContext() ctx: TenantRequestContext,
     @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
@@ -81,18 +84,18 @@ export class StaffController {
   }
 
   @Patch(':userId/role')
-  @RequirePermissions('members:write')
+  @RequirePermissions('staff:manage')
   async changeRole(
     @CurrentContext() ctx: TenantRequestContext,
     @Param('userId', new ZodValidationPipe(uuidSchema)) userId: string,
     @Body(new ZodValidationPipe(roleChangeSchema)) body: z.infer<typeof roleChangeSchema>,
   ) {
-    await this.staffService.changeRole(ctx.tenantId!, ctx.userId, userId, body);
+    await this.staffService.changeRole(ctx.tenantId!, ctx.userId, userId, body, ctx.permissions);
     return { ok: true };
   }
 
   @Patch(':userId/status')
-  @RequirePermissions('members:write')
+  @RequirePermissions('staff:manage')
   async setStatus(
     @CurrentContext() ctx: TenantRequestContext,
     @Param('userId', new ZodValidationPipe(uuidSchema)) userId: string,
@@ -103,7 +106,7 @@ export class StaffController {
   }
 
   @Delete(':userId')
-  @RequirePermissions('members:delete')
+  @RequirePermissions('staff:manage')
   async deactivate(
     @CurrentContext() ctx: TenantRequestContext,
     @Param('userId', new ZodValidationPipe(uuidSchema)) userId: string,

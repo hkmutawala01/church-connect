@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import Link from 'next/link';
 import { ChevronRight, Church, KeyRound, Loader2 } from 'lucide-react';
 import { Button, Card, FormField, Input, Badge } from '@church-connect/ui';
 import { browserApi } from '@/lib/api';
@@ -46,7 +47,11 @@ export function LoginForm() {
 
   function destinationFor(session: AuthSession): string {
     const next = params.get('next');
-    if (next && next.startsWith('/')) return next;
+    // Audit round 4, H7: only SAME-ORIGIN paths — reject protocol-relative
+    // ('//evil.com') and backslash tricks ('/\\evil.com').
+    if (next && next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/\\') && !next.includes('\\')) {
+      return next;
+    }
     if (session.user.isPlatformUser && !session.membership) return '/platform';
     const roleKey = session.membership?.role?.key;
     const permissions = session.permissions ?? [];

@@ -17,13 +17,18 @@ export default function Register() {
     setBusy(true);
     setError('');
     try {
-      await register({
+      const outcome = await register({
         firstName: form.firstName.trim(),
         lastName: form.lastName.trim(),
         email: form.email.trim().toLowerCase(),
         phone: form.phone.trim() || undefined,
         password: form.password,
       });
+      if (outcome === 'verifyEmail') {
+        // Audit round 4, N13: no tokens until the email link is used.
+        setError('Check your email and use the verification link, then sign in.');
+        return;
+      }
       router.replace('/(auth)/select-church');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Registration failed.');

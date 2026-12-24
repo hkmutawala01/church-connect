@@ -60,6 +60,41 @@ interface IssuedTokens {
   sessionId: string;
 }
 
+/**
+ * Audit round 4, N11: scrypt at N=2^17 needs ~128 MiB per call. This in-
+ * process gate bounds CONCURRENT hashing to 2 (≈256 MiB) so a burst of
+ * logins queues briefly instead of crashing into the pod memory limit;
+ * k8s headroom is raised to 1Gi for the rest of the heap.
+ */
+const HASH_CONCURRENCY = 2;
+let hashSlotsInUse = 0;
+const hashWaiters: Array<() => void> = [];
+
+async function withHashSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (hashSlotsInUse >= HASH_CONCURRENCY) {
+    await new Promise<void>((resolve) => hashWaiters.push(resolve));
+  }
+  hashSlotsInUse += 1;
+  try {
+    return await fn();
+  } finally {
+    hashSlotsInUse -= 1;
+    hashWaiters.shift()?.();
+  }
+}
+
+/**
+ * N11: a DUMMY hash at the CURRENT work factor, computed once and cached.
+ * Unknown emails cost the same scrypt work as known ones — comparing a
+ * candidate password against the old cheap N=2^14 placeholder was a
+ * response-time oracle for account existence.
+ */
+let cachedDummyHash: Promise<string> | null = null;
+function DUMMY_HASH_PROMISE(): Promise<string> {
+  cachedDummyHash ??= hashPassword('timing-equalizer-invalid-account');
+  return cachedDummyHash;
+}
+
 /** Account lockout policy (audit round 3, H6): after this many consecutive
  * wrong passwords the ACCOUNT locks, defeating attackers who rotate IPs. */
 const ACCOUNT_LOCKOUT_THRESHOLD = 5;
@@ -67,18 +102,6 @@ const ACCOUNT_LOCKOUT_MINUTES = 15;
 /** Email-verification and password-reset token lifetimes. */
 const EMAIL_VERIFY_TTL_MS = 24 * 60 * 60 * 1000;
 const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000;
-/**
- * Production-only (audit round 3, M2): accounts holding any of these
- * permissions must have MFA active before a session is issued.
- */
-const MFA_SENSITIVE_PERMISSIONS = new Set([
-  'giving:write',
-  'care:write',
-  'members:write',
-  'settings:write',
-  'safeguarding:write',
-]);
-
 @Injectable()
 export class AuthService {
   constructor(
@@ -96,6 +119,21 @@ export class AuthService {
 
   private get isProduction(): boolean {
     return process.env.NODE_ENV === 'production';
+  }
+
+  private async hashGate<T>(fn: () => Promise<T>): Promise<T> {
+    return withHashSlot(fn);
+  }
+
+  private lockedResponse(lockedUntil: Date): HttpException {
+    const minutes = Math.ceil((lockedUntil.getTime() - Date.now()) / 60000);
+    return new HttpException(
+      {
+        code: 'ACCOUNT_LOCKED',
+        message: `Too many failed sign-in attempts. This account is locked for ${minutes} more minute${minutes === 1 ? '' : 's'}.`,
+      },
+      HttpStatus.TOO_MANY_REQUESTS,
+    );
   }
 
   /** Dev/demo only: action tokens are surfaced in responses (no mailer). */
@@ -151,11 +189,9 @@ export class AuthService {
     });
 
     const { token, expiresAt } = await this.createActionToken(user.id, 'email_verify', EMAIL_VERIFY_TTL_MS);
-    if (!this.tokenDeliveryInResponse) {
-      // Production: the token never appears in any API response — it goes
-      // out by email only (link: <web>/verify-email?token=…).
-      console.log(`[auth] email verification token for ${user.email}: (delivered by mailer)`);
-    }
+    // Audit round 4, N9: tokens are NEVER written to logs in any
+    // environment. Outside production the response carries it (no mailer
+    // in dev/demo); production delivers it by email only.
 
     await this.audit.record({
       action: 'auth.register',
@@ -215,9 +251,18 @@ export class AuthService {
       .limit(1);
 
     const user = rows[0];
+
+    // Audit round 4, N8: the lock check runs BEFORE any password work, so a
+    // locked account returns 429 for a wrong password AND for the right one
+    // — no way to distinguish, no oracle. (Previously: wrong → 401, right →
+    // 429.)
+    if (user?.lockedUntil && user.lockedUntil.getTime() > Date.now()) {
+      throw this.lockedResponse(user.lockedUntil);
+    }
+
     const passwordOk = user
-      ? await verifyPassword(input.password, user.passwordHash).catch(() => false)
-      : await verifyPassword(input.password, 'scrypt$16384$8$1$AAAA$AAAA').catch(() => false);
+      ? await this.hashGate(() => verifyPassword(input.password, user.passwordHash).catch(() => false))
+      : await this.hashGate(() => DUMMY_HASH_PROMISE().then((stored) => verifyPassword(input.password, stored).catch(() => false)));
     if (!user || !passwordOk) {
       // Uniform error — never reveal whether the email exists. Behind it,
       // real accounts accumulate failures toward a lockout (H6).
@@ -227,26 +272,11 @@ export class AuthService {
     if (user.status !== 'active') {
       throw new UnauthorizedException('This account is not active.');
     }
-    if (user.lockedUntil && user.lockedUntil.getTime() > Date.now()) {
-      const minutes = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60000);
-      // 429 (not 403): same family as the IP limiter — a rate-limit response.
-      throw new HttpException(
-        {
-          code: 'ACCOUNT_LOCKED',
-          message: `Too many failed sign-in attempts. This account is locked for ${minutes} more minute${minutes === 1 ? '' : 's'}.`,
-        },
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
     if (!user.emailVerifiedAt) {
       throw new ForbiddenException(
         'Please verify your email address first — use the link from your registration email, then sign in.',
       );
     }
-
-    // Production (audit round 3, M2): privileged roles must have MFA active
-    // before any session is issued.
-    await this.assertMfaForPrivilegedRoles(user.id);
 
     // Password correct but TOTP enabled: no session is created yet. Issue a
     // 5-minute challenge token that only grants the right to submit one code.
@@ -343,7 +373,6 @@ export class AuthService {
         .where(eq(users.id, user.id));
     }
 
-    await this.assertMfaForPrivilegedRoles(user.id);
     await this.clearFailedLogins(user.id);
     const issued = await this.createSession(user.id, null, input.ip, input.userAgent);
     const memberships = await this.getMemberships(user.id);
@@ -595,12 +624,18 @@ export class AuthService {
     }
 
     const session = await this.buildSession(userId, userEmail, verified.tenantId);
+    const mfaRow = await this.db
+      .select({ mfaEnabledAt: users.mfaEnabledAt })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
     const { token, expiresAt } = await signAccessToken(
       {
         sub: userId,
         email: userEmail,
         name: userName,
         tenantId: verified.tenantId,
+        ...(mfaRow[0]?.mfaEnabledAt ? { mfaVerified: true as const } : {}),
         sid: sessionId ?? undefined,
       },
       this.secret,
@@ -722,6 +757,7 @@ export class AuthService {
         name,
         ...(session.tenantId ? { tenantId: session.tenantId } : {}),
         ...(user.isPlatformUser ? { platform: 'on' as const } : {}),
+        mfaVerified: true,
         sid: session.id,
       },
       this.secret,
@@ -804,7 +840,7 @@ export class AuthService {
    * delivered by mailer (dev/demo: written to the server log only; the token
    * is never part of any API response).
    */
-  async requestPasswordReset(input: { email: string; ip?: string }): Promise<{ ok: true }> {
+  async requestPasswordReset(input: { email: string; ip?: string }): Promise<{ ok: true; token?: string; expiresAt?: string }> {
     const [user] = await this.db
       .select({ id: users.id, email: users.email, status: users.status })
       .from(users)
@@ -812,9 +848,6 @@ export class AuthService {
       .limit(1);
     if (user && user.status === 'active') {
       const { token, expiresAt } = await this.createActionToken(user.id, 'password_reset', PASSWORD_RESET_TTL_MS);
-      // Production: email the link (<web>/reset-password?token=…). Dev/demo:
-      // log it — the RESPONSE stays generic in every mode.
-      console.log(`[auth] password reset token for ${user.email} (expires ${expiresAt.toISOString()}): ${token}`);
       await this.audit.record({
         action: 'auth.password_reset_requested',
         actorId: user.id,
@@ -823,6 +856,12 @@ export class AuthService {
         resourceId: user.id,
         ip: input.ip,
       });
+      // Audit round 4, N9: raw tokens never appear in logs. Outside
+      // production the response includes it so the flow stays testable
+      // without a mailer (dev/demo accounts are public anyway); in
+      // production the response is always uniform { ok: true } and the
+      // link goes out by email only.
+      if (this.tokenDeliveryInResponse) return { ok: true, token, expiresAt: expiresAt.toISOString() };
     }
     return { ok: true };
   }
@@ -874,13 +913,7 @@ export class AuthService {
       .set({
         lockedUntil: new Date(Date.now() + ACCOUNT_LOCKOUT_MINUTES * 60 * 1000),
       })
-      .where(
-        and(
-          eq(users.id, userId),
-          sql`${users.failedLoginCount} = ${ACCOUNT_LOCKOUT_THRESHOLD}`,
-          isNull(users.lockedUntil),
-        ),
-      )
+      .where(and(eq(users.id, userId), sql`${users.failedLoginCount} >= ${ACCOUNT_LOCKOUT_THRESHOLD}`))
       .returning({ id: users.id });
     if (locked.length > 0) {
       await this.audit.record({
@@ -937,31 +970,7 @@ export class AuthService {
     return redeemed[0] ?? null;
   }
 
-  /**
-   * Production-only MFA requirement (audit round 3, M2): any account whose
-   * roles grant sensitive permissions must have MFA active before a session
-   * is issued. Dev/demo stays permissive so the demo accounts keep working.
-   */
-  private async assertMfaForPrivilegedRoles(userId: string): Promise<void> {
-    if (!this.isProduction) return;
-    const [row] = await this.db
-      .select({ mfaEnabledAt: users.mfaEnabledAt })
-      .from(users)
-      .where(eq(users.id, userId))
-      .limit(1);
-    if (row?.mfaEnabledAt) return;
-    const sensitive = await this.db
-      .selectDistinct({ key: permissionsTable.key })
-      .from(userRoles)
-      .innerJoin(rolePermissions, eq(rolePermissions.roleId, userRoles.roleId))
-      .innerJoin(permissionsTable, eq(permissionsTable.id, rolePermissions.permissionId))
-      .where(eq(userRoles.userId, userId));
-    if (sensitive.some((s) => MFA_SENSITIVE_PERMISSIONS.has(s.key))) {
-      throw new ForbiddenException(
-        'This account has financial, pastoral or administrative permissions. Enable multi-factor authentication (Settings → Security) before signing in.',
-      );
-    }
-  }
+
 
   // ── Internals ──────────────────────────────────────────────────────────
 
@@ -999,7 +1008,7 @@ export class AuthService {
     sessionId: string,
   ): Promise<{ accessToken: string; accessExpiresAt: string }> {
     const rows = await this.db
-      .select({ email: users.email, isPlatformUser: users.isPlatformUser })
+      .select({ email: users.email, isPlatformUser: users.isPlatformUser, mfaEnabledAt: users.mfaEnabledAt })
       .from(users)
       .where(eq(users.id, userId))
       .limit(1);
@@ -1011,6 +1020,7 @@ export class AuthService {
         name: user.email,
         ...(tenantId ? { tenantId } : {}),
         ...(user.isPlatformUser ? { platform: 'on' as const } : {}),
+        ...(user.mfaEnabledAt ? { mfaVerified: true as const } : {}),
         sid: sessionId,
       },
       this.secret,

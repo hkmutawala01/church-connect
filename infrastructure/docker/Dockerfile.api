@@ -9,7 +9,7 @@ COPY pnpm-workspace.yaml package.json pnpm-lock.yaml tsconfig.base.json ./
 COPY packages ./packages
 COPY apps/api ./apps/api
 RUN pnpm install --frozen-lockfile --filter @church-connect/api... \
- && pnpm --filter @church-connect/api build
+ && pnpm --filter @church-connect/api... build
 
 FROM node:22-alpine AS runtime
 WORKDIR /app

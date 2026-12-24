@@ -19,16 +19,25 @@ export class MetricsService {
   private readonly durations = new Map<string, number>();
   private readonly startedAt = Date.now();
 
-  recordRequest(method: string, statusClass: string, durationMs: number): void {
+  /**
+   * Record one finished request. `status` is the FINAL HTTP status code
+   * (e.g. 403), bucketed by class for the counters. Duration buckets are
+   * CUMULATIVE: a request is counted in every bucket it fits — that is the
+   * Prometheus histogram contract (audit round 4).
+   */
+  recordRequest(method: string, status: number, durationMs: number): void {
+    const statusClass = `${Math.floor(status / 100)}xx`;
     const key = `${method}|${statusClass}`;
     this.requests.set(key, (this.requests.get(key) ?? 0) + 1);
+    let counted = 0;
     for (const bound of this.buckets) {
       if (durationMs <= bound) {
         this.durations.set(`le${bound}`, (this.durations.get(`le${bound}`) ?? 0) + 1);
-        return;
+        counted += 1;
       }
     }
-    this.durations.set('leInf', (this.durations.get('leInf') ?? 0) + 1);
+    if (counted === 0) this.durations.set('leInf', (this.durations.get('leInf') ?? 0) + 1);
+    else this.durations.set('leInf', (this.durations.get('leInf') ?? 0) + 1);
   }
 
   /** Promises the text/plain; version=0.0.4 exposition format. */

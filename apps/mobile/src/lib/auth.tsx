@@ -32,7 +32,7 @@ interface AuthContextValue {
   signIn: (email: string, password: string) => Promise<SignInOutcome>;
   /** Second factor: exchanges the login() challenge for a session. */
   completeMfa: (mfaToken: string, code: string) => Promise<'needsChurch' | 'ready'>;
-  register: (input: { email: string; password: string; firstName: string; lastName: string; phone?: string }) => Promise<'needsChurch'>;
+  register: (input: { email: string; password: string; firstName: string; lastName: string; phone?: string }) => Promise<'needsChurch' | 'verifyEmail'>;
   selectChurch: (tenantId: string) => Promise<void>;
   signOut: () => Promise<void>;
 }
@@ -127,25 +127,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return persistFromLogin(result.user, result.memberships);
   }
 
-  async function register(input: { email: string; password: string; firstName: string; lastName: string; phone?: string }): Promise<'needsChurch'> {
+  async function register(input: { email: string; password: string; firstName: string; lastName: string; phone?: string }): Promise<'needsChurch' | 'verifyEmail'> {
     const result = await api.auth.register(input);
-    // New accounts have no church membership yet: they must join via their
-    // church's invitation, or select from the directory if the church allows
-    // open self-registration.
-    const next: StoredSession = {
-      userId: result.user.id,
-      userName: result.user.name,
-      email: result.user.email,
-      tenantId: null,
-      tenantSlug: null,
-      tenantName: null,
-      primaryColor: null,
-      accentColor: null,
-    };
-    await storeSession(next);
-    setSession(next);
-    setStatus('needsChurch');
-    return 'needsChurch';
+    // Audit round 4, N13: registration no longer returns tokens — the
+    // account starts unverified. In dev/demo the API response carries the
+    // verification token, so complete it and sign in properly. In production
+    // the link arrives by email: route to the sign-in screen with a notice
+    // instead of faking a signed-in session.
+    if (result.verification?.token) {
+      await api.auth.verifyEmail(result.verification.token);
+      await signIn(input.email.trim().toLowerCase(), input.password);
+      return 'needsChurch';
+    }
+    return 'verifyEmail';
   }
 
   async function selectChurch(tenantId: string): Promise<void> {

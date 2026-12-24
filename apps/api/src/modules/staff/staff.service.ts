@@ -12,10 +12,12 @@ import {
   hashPassword,
   hashToken,
   signAccessToken,
+  verifyPassword,
 } from '@church-connect/auth';
 import {
   type Db,
   invitations,
+  permissions as permissionsTable,
   rolePermissions,
   roles,
   runAsTenant,
@@ -126,22 +128,54 @@ export class StaffService {
    * goes to the invitee's email (dev/demo: also in the response). The role
    * must exist in this tenant's role catalog.
    */
-  async createInvite(
+  /**
+   * Audit round 4, N3: privilege containment — the actor may only invite
+   * for roles whose permissions they ALREADY hold. Ownership is never
+   * grantable through staff routes (it is the tenant's trust anchor).
+   */
+  private async assertGrantableRole(
     tenantId: string,
-    userId: string,
-    input: { email: string; roleKey: string },
-  ): Promise<{ id: string; email: string; roleKey: string; expiresAt: string; token?: string }> {
+    roleKey: string,
+    actorPermissions: Set<string>,
+  ): Promise<{ id: string; key: string }> {
+    if (roleKey === 'church_owner') {
+      throw new ForbiddenException(
+        'Ownership cannot be granted through staff management — use the platform onboarding/transfer process.',
+      );
+    }
     const role = await runAsTenant(this.db, tenantId, async (tx) => {
       const [row] = await tx
         .select({ id: roles.id, key: roles.key })
         .from(roles)
-        .where(and(eq(roles.tenantId, tenantId), eq(roles.key, input.roleKey)))
+        .where(and(eq(roles.tenantId, tenantId), eq(roles.key, roleKey)))
         .limit(1);
-      return row ?? null;
+      if (!row) return null;
+      const perms = await tx
+        .select({ key: permissionsTable.key })
+        .from(rolePermissions)
+        .innerJoin(permissionsTable, eq(permissionsTable.id, rolePermissions.permissionId))
+        .where(eq(rolePermissions.roleId, row.id));
+      return { ...row, permissions: perms.map((perm) => perm.key) };
     });
     if (!role) {
-      throw new NotFoundException(`Role "${input.roleKey}" does not exist in this church. See GET /v1/staff for the catalog via role keys.`);
+      throw new NotFoundException(`Role "${roleKey}" does not exist in this church.`);
     }
+    const missing = role.permissions.filter((key) => !actorPermissions.has(key));
+    if (missing.length > 0) {
+      throw new ForbiddenException(
+        `You may only grant roles whose permissions you already hold (this role adds ${missing.slice(0, 3).join(', ')}${missing.length > 3 ? '…' : ''}).`,
+      );
+    }
+    return { id: role.id, key: role.key };
+  }
+
+  async createInvite(
+    tenantId: string,
+    userId: string,
+    input: { email: string; roleKey: string },
+    actorPermissions: Set<string>,
+  ): Promise<{ id: string; email: string; roleKey: string; expiresAt: string; token?: string }> {
+    const role = await this.assertGrantableRole(tenantId, input.roleKey, actorPermissions);
 
     // One outstanding invitation per email per tenant.
     const existing = await runAsTenant(this.db, tenantId, async (tx) => {
@@ -237,7 +271,10 @@ export class StaffService {
   async acceptInvite(
     input: { token: string; password: string; firstName: string; lastName: string },
     ip?: string,
-  ): Promise<{ userId: string; email: string; tenantId: string; accessToken: string }> {
+  ): Promise<
+    | { userId: string; email: string; tenantId: string; linked: true; mustSignIn: true }
+    | { userId: string; email: string; tenantId: string; linked: false; mustSignIn: false; accessToken: string; refreshToken: string }
+  > {
     const tokenHash = hashToken(input.token);
     const lookup = await this.db.execute(
       sql`SELECT * FROM lookup_invitation_by_token(${tokenHash})`,
@@ -250,22 +287,24 @@ export class StaffService {
     const invTenantId: string = inv.tenant_id;
     const invEmail: string = inv.email;
 
-    // Atomically consume the invitation — exactly one accept wins.
-    const consumed = await this.db.execute(sql`SELECT consume_invitation(${tokenHash}) AS ok`);
-    const ok = ((consumed as unknown as { rows: { ok: boolean }[] }).rows ?? [])[0]?.ok;
-    if (!ok) {
-      throw new ConflictException('This invitation was just used. Please sign in instead.');
-    }
-
-    // Find or create the account.
+    // Find the account (created below if it does not exist).
     const existing = await this.db
-      .select({ id: users.id, email: users.email })
+      .select({ id: users.id, email: users.email, passwordHash: users.passwordHash })
       .from(users)
       .where(eq(users.email, invEmail))
       .limit(1);
     let userRow = existing[0];
+
+    // For an EXISTING account, ownership is proven BEFORE the invitation is
+    // consumed — a wrong first attempt must not burn the invite (audit
+    // round 4, N4 flow bug).
     if (userRow) {
-      // Link the existing account to this church.
+      const passwordOk = await verifyPassword(input.password, userRow.passwordHash).catch(() => false);
+      if (!passwordOk) {
+        throw new UnauthorizedException(
+          'An account with this email already exists — provide ITS password to link your church membership, or sign in instead.',
+        );
+      }
       const already = await this.db
         .select({ id: tenantMemberships.id })
         .from(tenantMemberships)
@@ -274,6 +313,20 @@ export class StaffService {
       if (already.length > 0) {
         throw new ConflictException('This account already belongs to the church. Sign in instead.');
       }
+    }
+
+    // Atomically consume the invitation — exactly one accept wins.
+    const consumed = await this.db.execute(sql`SELECT consume_invitation(${tokenHash}) AS ok`);
+    const ok = ((consumed as unknown as { rows: { ok: boolean }[] }).rows ?? [])[0]?.ok;
+    if (!ok) {
+      throw new ConflictException('This invitation was just used. Please sign in instead.');
+    }
+
+    if (userRow) {
+      // N4: ownership proven above; membership is linked and NO session is
+      // handed out — possession of an invitation token must never sign you
+      // into someone else's account (or skip their MFA). They sign in
+      // through the normal flow afterwards.
       await this.db
         .update(users)
         .set({ emailVerifiedAt: sql`COALESCE(${users.emailVerifiedAt}, now())`, updatedAt: new Date() })
@@ -296,7 +349,7 @@ export class StaffService {
           emailVerifiedAt: new Date(),
           passwordChangedAt: new Date(),
         })
-        .returning({ id: users.id, email: users.email });
+        .returning({ id: users.id, email: users.email, passwordHash: users.passwordHash });
       userRow = created;
       await this.db.insert(userProfiles).values({
         userId: userRow.id,
@@ -334,10 +387,20 @@ export class StaffService {
       ip,
     });
 
-    // Land signed in: a session scoped to the church they just joined,
-    // with a REAL refresh token from the start (the 'pending' placeholder is
-    // unique-constrained — only createSession's insert-then-rotate flow may
-    // use it).
+    if (existing.length > 0) {
+      // N4: existing account — membership linked, but NO session: sign in
+      // normally (password + MFA apply).
+      return {
+        userId: userRow.id,
+        email: userRow.email,
+        tenantId: invTenantId,
+        linked: true as const,
+        mustSignIn: true as const,
+      };
+    }
+
+    // New account: the token proved email control, so the account is
+    // created verified and lands signed in (they just set the password).
     const refreshToken = generateOpaqueToken();
     const [session] = await this.db
       .insert(sessions)
@@ -363,6 +426,8 @@ export class StaffService {
       userId: userRow.id,
       email: userRow.email,
       tenantId: invTenantId,
+      linked: false as const,
+      mustSignIn: false as const,
       accessToken: token,
       refreshToken,
     };
@@ -378,7 +443,12 @@ export class StaffService {
     actorId: string,
     targetUserId: string,
     input: { roleKey: string },
+    actorPermissions: Set<string>,
   ): Promise<void> {
+    // Audit round 4, N3: never edit your own access.
+    if (actorId === targetUserId) {
+      throw new ForbiddenException('You cannot change your own role — ask another owner/administrator.');
+    }
     const target = await runWithContext(this.db, { userId: actorId, tenantId }, async (tx) => {
       const [row] = await tx
         .select({ isOwner: tenantMemberships.isOwner, userId: tenantMemberships.userId })
@@ -392,15 +462,8 @@ export class StaffService {
       throw new ForbiddenException('The owner role is tied to church ownership and cannot be reassigned here.');
     }
 
-    const role = await runAsTenant(this.db, tenantId, async (tx) => {
-      const [row] = await tx
-        .select({ id: roles.id, key: roles.key })
-        .from(roles)
-        .where(and(eq(roles.tenantId, tenantId), eq(roles.key, input.roleKey)))
-        .limit(1);
-      return row ?? null;
-    });
-    if (!role) throw new NotFoundException(`Role "${input.roleKey}" does not exist in this church.`);
+    // N3: containment — only roles whose permissions the actor already holds.
+    const role = await this.assertGrantableRole(tenantId, input.roleKey, actorPermissions);
 
     await runAsTenant(this.db, tenantId, async (tx) => {
       // Replace their single role for this tenant (audit the change).
@@ -477,39 +540,49 @@ export class StaffService {
   }
 
   /**
-   * Deactivate a departed staff member's ACCOUNT entirely (login is blocked
-   * everywhere): users.status = 'deactivated' + every session revoked.
-   * Owner accounts are protected.
+   * Remove a departed staff member from THIS church (audit round 4, N7):
+   * the membership and its roles are removed and their sessions die — but
+   * the ACCOUNT itself is untouched, so one church's decision never locks a
+   * person out of their other churches. Owner memberships are protected.
    */
   async deactivateAccount(tenantId: string, actorId: string, targetUserId: string): Promise<void> {
+    if (targetUserId === actorId) {
+      throw new ForbiddenException('You cannot remove your own membership — transfer ownership first.');
+    }
     const target = await runWithContext(this.db, { userId: actorId, tenantId }, async (tx) => {
       const [row] = await tx
-        .select({ isOwner: tenantMemberships.isOwner, status: tenantMemberships.status })
+        .select({ isOwner: tenantMemberships.isOwner, userId: tenantMemberships.userId })
         .from(tenantMemberships)
         .where(and(eq(tenantMemberships.tenantId, tenantId), eq(tenantMemberships.userId, targetUserId)))
         .limit(1);
       return row ?? null;
     });
     if (!target) throw new NotFoundException('Staff member not found.');
-    if (target.isOwner) throw new ForbiddenException('Owner accounts cannot be deactivated through staff management.');
-    if (targetUserId === actorId) throw new ForbiddenException('You cannot deactivate your own account.');
+    if (target.isOwner) throw new ForbiddenException('Owner memberships cannot be removed through staff management.');
 
-    await this.db
-      .update(users)
-      .set({ status: 'deactivated', updatedAt: new Date() })
-      .where(eq(users.id, targetUserId));
+    await runAsTenant(this.db, tenantId, async (tx) => {
+      await tx
+        .delete(userRoles)
+        .where(and(eq(userRoles.tenantId, tenantId), eq(userRoles.userId, targetUserId)));
+      await tx
+        .delete(tenantMemberships)
+        .where(and(eq(tenantMemberships.tenantId, tenantId), eq(tenantMemberships.userId, targetUserId)));
+    }, actorId);
+
+    // Access dies now (H4): the per-request session check plus revoked
+    // sessions end their church access immediately.
     await this.db
       .update(sessions)
       .set({ revokedAt: new Date() })
       .where(and(eq(sessions.userId, targetUserId), isNull(sessions.revokedAt)));
 
     await this.audit.record({
-      action: 'staff.deactivated',
+      action: 'staff.removed_from_church',
       tenantId,
       actorId,
       resourceType: 'user',
       resourceId: targetUserId,
-      metadata: { accountStatus: 'deactivated', allSessionsRevoked: true },
+      metadata: { membershipRemoved: true, rolesRemoved: true, allSessionsRevoked: true, accountUntouched: true },
     });
   }
 

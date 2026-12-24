@@ -171,7 +171,59 @@ Legend: **Implemented** (works end-to-end) · **Partial** (core path works, gaps
 | Church governance sign-off (roles, financial authority) | Pending |
 
 
-## Audit round 3 remediation (latest)
+## Audit round 4 remediation (latest)
+
+**New faults fixed (all 13 + 4 mediums, 162 checks green incl. a new
+N-fault regression battery):**
+- N1: API compiles again (return type carried the extra field; CI already
+  type-checks on every push).
+- N2: journal timestamps restored to the values existing installs recorded;
+  0009/0010 stamped later — an UPGRADE DRILL from the previous release is
+  now a repeatable script (`verify-upgrade.ts`) and passes.
+- N3: staff management requires the new `staff:manage` permission
+  (owner-level); self-changes are refused; ownership is never grantable
+  through staff routes.
+- N4: accepting an invitation for an EXISTING account requires that
+  account's password and links the membership WITHOUT issuing a session —
+  an inviter can no longer sign in as anyone (or bypass their MFA). The
+  invitation is consumed only after ownership is proven.
+- N5: the Safaricom edge allowlist moved to a dedicated callback-only
+  Ingress — it can never gate the web app or the API; the sample IP is gone.
+- N6: restore drills bootstrap the role in create-only mode (never ALTER an
+  existing server role) and reuse the environment's real password.
+- N7: staff deactivation removes THIS church's membership + roles only —
+  the global account survives (no cross-church lockout).
+- N8: the lock is checked BEFORE any password work (no wrong→401/right→429
+  oracle) and re-locks after expiry (counter ≥ threshold, not =).
+- N9: raw tokens are never logged in any environment; dev/test delivery is
+  the API response; production responses stay uniform. Web pages added:
+  forgot-password, reset-password, accept-invite (+ existing verify-email).
+- N10: MFA enforcement now WORKS — the access token carries `mfaVerified`
+  and the tenant-scope guard (where permissions are already loaded under
+  RLS context) blocks sensitive routes in production until MFA is active;
+  login, /me and the self-scoped MFA enrollment routes stay reachable, so
+  privileged users are never locked out.
+- N11: concurrent scrypt hashing is bounded to 2 (≈256 MiB), the dummy
+  hash for unknown emails is cached at the CURRENT work factor (no timing
+  oracle), pod limits raised to 1Gi.
+- N12: the ledger triggers allow FK-cascade deletes (tenant offboarding
+  with ledger rows works again — regression-tested) while direct updates/
+  deletes still raise.
+- N13: mobile registration handles the verify-then-sign-in flow (dev:
+  verify+login automatically; production: check-email notice).
+- Mediums: reversal retries match the LIVE attempt (a failed row can no
+  longer swallow a genuine result) and results without a stored conversation
+  binding are held, never applied; request counters now include FAILED
+  requests (recorded on the response 'finish' event) with CUMULATIVE
+  histogram buckets; CI pnpm pins derive from packageManager; image builds
+  compile the workspace dependency graph (the backup script is in the image).
+- Earlier quick wins: stale-case automation rule queries a real column
+  (H17), expired rate-limit windows are pruned (M8), NODE_ENV must be set
+  explicitly (M11), worker ticks survive database errors (H18), login
+  redirect is same-origin only (H7), web app ships CSP + frame protection
+  (H6).
+
+## Audit round 3 remediation (previous)
 
 **Shipped and tested (106 API checks green, 16 new):**
 - Fresh-install migrations: the runtime role is bootstrapped BEFORE the

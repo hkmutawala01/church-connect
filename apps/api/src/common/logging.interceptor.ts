@@ -3,7 +3,17 @@ import type { Request, Response } from 'express';
 import { type Observable, tap } from 'rxjs';
 import { MetricsService } from './metrics.service';
 
-/** Structured request logging (method, path, status, duration). */
+/**
+ * Structured request logging (method, path, status, duration) + Prometheus
+ * instrumentation.
+ *
+ * Audit round 4 (monitoring): counters are recorded on the response
+ * 'finish' event so FAILED requests (4xx/5xx thrown by guards, filters and
+ * crashed handlers) are counted too — the previous tap-only version never
+ * saw them, which made the error-ratio alert impossible to satisfy. The
+ * duration buckets are cumulative (a request is counted in EVERY bucket
+ * it fits), which is what Prometheus histograms require.
+ */
 @Injectable()
 export class LoggingInterceptor implements NestInterceptor {
   private readonly logger = new Logger('http');
@@ -16,17 +26,18 @@ export class LoggingInterceptor implements NestInterceptor {
     const res = http.getResponse<Response>();
     const start = Date.now();
 
+    // Every request counts exactly once, success or failure, with its FINAL
+    // status code.
+    res.on('finish', () => {
+      const duration = Date.now() - start;
+      this.metrics?.recordRequest(req.method, res.statusCode, duration);
+      if (req.path === '/v1/health' || req.path === '/v1/metrics') return;
+      this.logger.log(`${req.method} ${req.originalUrl} ${res.statusCode} ${duration}ms`);
+    });
+
     return next.handle().pipe(
       tap({
-        next: () => {
-          const duration = Date.now() - start;
-          // Prometheus counters (audit round 3, M6) — every non-health
-          // request lands in http_requests_total by status class.
-          const statusClass = `${Math.floor(res.statusCode / 100)}xx`;
-          this.metrics?.recordRequest(req.method, statusClass, duration);
-          if (req.path === '/v1/health') return;
-          this.logger.log(`${req.method} ${req.originalUrl} ${res.statusCode} ${duration}ms`);
-        },
+        next: () => undefined,
       }),
     );
   }

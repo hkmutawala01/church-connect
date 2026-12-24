@@ -243,7 +243,7 @@ export class AutomationService {
              array_agg(DISTINCT assigned_pastor_member_id) FILTER (WHERE assigned_pastor_member_id IS NOT NULL) AS assigned
         FROM pastoral_cases
        WHERE tenant_id = ${tenantId} AND status IN ('open', 'in_progress')
-         AND created_at < now() - (${days} || ' days')::interval
+         AND opened_at < now() - (${days} || ' days')::interval
     `);
     const row = rows.rows[0];
     return { count: row?.count ?? 0, assignedMemberIds: (row?.assigned ?? []) as string[] };

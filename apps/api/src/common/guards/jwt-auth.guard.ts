@@ -88,6 +88,7 @@ export class JwtAuthGuard implements CanActivate {
       name: [user.firstName, user.lastName].filter(Boolean).join(' ') || user.email,
       isPlatformUser: user.isPlatformUser,
       sessionId: claims.sid ?? '',
+      mfaVerified: claims.mfaVerified ?? false,
     };
     if (claims.tenantId) request.ccTenantClaim = claims.tenantId;
     return true;

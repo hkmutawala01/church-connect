@@ -45,6 +45,7 @@ export const PERMISSION_DEFINITIONS: PermissionDefinition[] = [
   def('members', 'write', 'Create and update member records'),
   def('members', 'delete', 'Deactivate or delete member records'),
   def('members', 'export', 'Export member data (data portability)'),
+  def('staff', 'manage', 'Invite staff, assign roles, suspend and deactivate staff (owner-level; grants are limited to permissions the actor already holds)'),
   def('families', 'read', 'View family records'),
   def('families', 'write', 'Create and update families'),
   def('visitors', 'read', 'View visitor records and follow-ups'),

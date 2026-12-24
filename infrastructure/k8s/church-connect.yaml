@@ -121,9 +121,12 @@ spec:
           volumeMounts:
             - name: sermon-storage
               mountPath: /data/storage
+          # Audit round 4, N11: scrypt at N=2^17 needs ~128 MiB per
+          # concurrent hash; the in-process limiter caps hashing at 2 at a
+          # time and this headroom keeps login bursts inside the limit.
           resources:
-            requests: { cpu: 100m, memory: 256Mi }
-            limits: { cpu: "1", memory: 512Mi }
+            requests: { cpu: 100m, memory: 384Mi }
+            limits: { cpu: "1", memory: 1Gi }
           readinessProbe:
             httpGet: { path: /v1/health, port: 4000 }
             initialDelaySeconds: 5

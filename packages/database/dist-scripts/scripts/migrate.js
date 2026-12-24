@@ -31,7 +31,7 @@ const env_1 = require("./env");
  * secret, and this bootstrap rotates the existing role password to match
  * it, so any previously-published default is replaced on the next migrate.
  */
-async function ensureRuntimeRole(ownerPool, appDatabaseUrl) {
+async function ensureRuntimeRole(ownerPool, appDatabaseUrl, mode = 'create-or-rotate') {
     const url = new URL(appDatabaseUrl);
     const username = decodeURIComponent(url.username);
     const password = decodeURIComponent(url.password);
@@ -50,7 +50,12 @@ async function ensureRuntimeRole(ownerPool, appDatabaseUrl) {
       ELSE
         -- Rotate to the configured secret (C2): replaces any earlier
         -- default password, e.g. from installs created before this fix.
-        ALTER ROLE church_app LOGIN PASSWORD '${escaped}';
+        -- 'create-only' (restore drills, audit round 4 N6) NEVER touches an
+        -- existing role: roles are server-global, so a drill on the
+        -- production server must not reset the live application's password.
+        IF '${mode}' = 'create-or-rotate' THEN
+          ALTER ROLE church_app LOGIN PASSWORD '${escaped}';
+        END IF;
       END IF;
     END $$;
   `);

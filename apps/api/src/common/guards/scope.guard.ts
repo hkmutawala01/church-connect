@@ -16,6 +16,7 @@ import {
   ROUTE_SCOPE_KEY,
 } from '../auth.decorators';
 import { DB } from '../tokens';
+import { MFA_SENSITIVE_PERMISSIONS } from '../mfa-sensitive';
 
 /**
  * Global scope guard — the multi-tenant authorization heart of the API.
@@ -96,6 +97,26 @@ export class ScopeGuard implements CanActivate {
 
     const permissions = await this.loadTenantPermissions(user.id, tenantId);
     request.requestContext = { userId: user.id, tenantId, permissions };
+
+    // Audit round 4, N10: in production, accounts holding sensitive
+    // permissions must have completed MFA before their tenant-scoped calls
+    // are served. This runs at request time against the ALREADY-LOADED
+    // permission set (RLS context intact) — unlike the old login-time
+    // check, which read user_roles outside any context (RLS returned
+    // nothing, so it never fired) and would have locked privileged users
+    // out of enrollment. Login, /me and the self-scoped MFA routes still
+    // work, so the user can enroll and immediately continue.
+    if (
+      process.env.NODE_ENV === 'production' &&
+      !user.mfaVerified &&
+      [...permissions].some((key) => MFA_SENSITIVE_PERMISSIONS.has(key))
+    ) {
+      throw new ForbiddenException({
+        code: 'MFA_ENROLLMENT_REQUIRED',
+        message:
+          'This account has financial, pastoral or administrative permissions. Enable multi-factor authentication (Settings → Security) before using church data.',
+      });
+    }
     return true;
   }
 

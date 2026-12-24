@@ -25,7 +25,11 @@ import { loadEnv, PACKAGE_ROOT } from './env';
  * secret, and this bootstrap rotates the existing role password to match
  * it, so any previously-published default is replaced on the next migrate.
  */
-export async function ensureRuntimeRole(ownerPool: Pool, appDatabaseUrl: string): Promise<void> {
+export async function ensureRuntimeRole(
+  ownerPool: Pool,
+  appDatabaseUrl: string,
+  mode: 'create-or-rotate' | 'create-only' = 'create-or-rotate',
+): Promise<void> {
   const url = new URL(appDatabaseUrl);
   const username = decodeURIComponent(url.username);
   const password = decodeURIComponent(url.password);
@@ -46,7 +50,12 @@ export async function ensureRuntimeRole(ownerPool: Pool, appDatabaseUrl: string)
       ELSE
         -- Rotate to the configured secret (C2): replaces any earlier
         -- default password, e.g. from installs created before this fix.
-        ALTER ROLE church_app LOGIN PASSWORD '${escaped}';
+        -- 'create-only' (restore drills, audit round 4 N6) NEVER touches an
+        -- existing role: roles are server-global, so a drill on the
+        -- production server must not reset the live application's password.
+        IF '${mode}' = 'create-or-rotate' THEN
+          ALTER ROLE church_app LOGIN PASSWORD '${escaped}';
+        END IF;
       END IF;
     END $$;
   `);

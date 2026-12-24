@@ -51,11 +51,25 @@ async function main() {
   console.log(`[restore] scratch database ${restoreDb} created`);
 
   // 2. Apply schema migrations + policies to the scratch database.
+  // Audit round 4, N6: keep the church_app password from the CURRENT
+  // environment's DATABASE_URL (never assume the public dev default) and
+  // apply migrations with the role bootstrap in create-only mode — an
+  // existing role on this server (e.g. production's church_app) must never
+  // be rotated by a drill.
+  const appUrl = new URL(process.env.DATABASE_URL ?? 'postgres://church_app:church_app@127.0.0.1:5160/church_connect');
+  const drillAppUrl = `postgres://church_app:${appUrl.password}@${adminUrl.host}/${restoreDb}`;
   process.env.DATABASE_OWNER_URL = `${adminUrl.protocol}//${adminUrl.username}:${adminUrl.password}@${adminUrl.host}/${restoreDb}`;
-  process.env.DATABASE_URL = `postgres://church_app:church_app@${adminUrl.host}/${restoreDb}`;
-  const { applyMigrations } = await import('./migrate');
-  await applyMigrations(process.env.DATABASE_OWNER_URL, process.env.DATABASE_URL);
-  console.log('[restore] schema + policies applied');
+  process.env.DATABASE_URL = drillAppUrl;
+  const { applyMigrations, ensureRuntimeRole } = await import('./migrate');
+  const ownerPoolMod = await import('pg');
+  const bootstrapPool = new ownerPoolMod.Pool({ connectionString: process.env.DATABASE_OWNER_URL, max: 1 });
+  try {
+    await ensureRuntimeRole(bootstrapPool, drillAppUrl, 'create-only');
+  } finally {
+    await bootstrapPool.end();
+  }
+  await applyMigrations(process.env.DATABASE_OWNER_URL, drillAppUrl);
+  console.log('[restore] schema + policies applied (role untouched — create-only bootstrap)');
 
   // 3. Insert rows. `session_replication_role = replica` suspends FK
   //    triggers — necessary because the schema contains legitimate FK
