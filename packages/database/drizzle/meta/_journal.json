@@ -26,57 +26,64 @@
     {
       "idx": 3,
       "version": "7",
-      "when": 1798100000000,
+      "when": 1798015800000,
       "tag": "0003_child_release_audit",
       "breakpoints": true
     },
     {
       "idx": 4,
       "version": "7",
-      "when": 1798200000000,
+      "when": 1798015900000,
       "tag": "0004_subscription_invoices",
       "breakpoints": true
     },
     {
       "idx": 5,
       "version": "7",
-      "when": 1798300000000,
+      "when": 1798016000000,
       "tag": "0005_mfa",
       "breakpoints": true
     },
     {
       "idx": 6,
       "version": "7",
-      "when": 1798400000000,
+      "when": 1798016100000,
       "tag": "0006_automation_rules",
       "breakpoints": true
     },
     {
       "idx": 7,
       "version": "7",
-      "when": 1798500000000,
+      "when": 1798016200000,
       "tag": "0007_pickup_codes_reversals",
       "breakpoints": true
     },
     {
       "idx": 8,
       "version": "7",
-      "when": 1798600000000,
+      "when": 1798016300000,
       "tag": "0008_reversal_conversation_binding",
       "breakpoints": true
     },
     {
       "idx": 9,
       "version": "7",
-      "when": 1798700000000,
+      "when": 1798016400000,
       "tag": "0009_auth_hardening",
       "breakpoints": true
     },
     {
       "idx": 10,
       "version": "7",
-      "when": 1798800000000,
+      "when": 1798016500000,
       "tag": "0010_sync_snapshot",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798098046856,
+      "tag": "0011_session_mfa",
       "breakpoints": true
     }
   ]

@@ -631,6 +631,14 @@ export async function runSeed(db: Db): Promise<SeedResult> {
 
 // ── CLI entry ─────────────────────────────────────────────────────────────
 async function main() {
+  // Audit round 5, R2: the seed TRUNCATES every table and creates demo
+  // accounts with a public password. It must never touch production.
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      'Refusing to seed: NODE_ENV=production. The seed truncates all data and plants demo accounts. ' +
+        'Use onboard-tenant for real churches.',
+    );
+  }
   const { loadEnv } = await import('./env');
   loadEnv();
   const { loadAppConfig } = await import('@church-connect/config');

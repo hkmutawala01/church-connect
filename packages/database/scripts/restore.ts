@@ -63,7 +63,15 @@ async function main() {
   // apply migrations with the role bootstrap in create-only mode — an
   // existing role on this server (e.g. production's church_app) must never
   // be rotated by a drill.
-  const appUrl = new URL(process.env.DATABASE_URL ?? 'postgres://church_app:church_app@127.0.0.1:5160/church_connect');
+  // N6 (audit round 5): the drill reuses the CURRENT application role's
+  // password — there is no safe default. A default would rotate the live
+  // role to a public password, so refuse instead of guessing.
+  if (!process.env.DATABASE_URL) {
+    throw new Error(
+      'DATABASE_URL must be set for a restore drill (the current application role password is reused; never defaulted).',
+    );
+  }
+  const appUrl = new URL(process.env.DATABASE_URL);
   const drillAppUrl = `postgres://church_app:${appUrl.password}@${adminUrl.host}/${restoreDb}`;
   process.env.DATABASE_OWNER_URL = `${adminUrl.protocol}//${adminUrl.username}:${adminUrl.password}@${adminUrl.host}/${restoreDb}`;
   process.env.DATABASE_URL = drillAppUrl;

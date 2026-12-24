@@ -4,7 +4,7 @@
  * exactly one code path: sequentially numbered receipt + balanced posted
  * journal entry inside the caller's transaction.
  */
-import { and, count, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { DbOrTx } from '@church-connect/database';
 import {
   accounts,
@@ -62,17 +62,24 @@ export async function completeDonationLedger(
     throw new Error('Cash/bank account missing from the chart of accounts.');
   }
 
-  // 2. Sequential receipt number.
-  const [{ value: receiptCount }] = await tx
-    .select({ value: count() })
-    .from(receipts)
-    .where(eq(receipts.tenantId, input.tenantId));
+  // 2. Sequential receipt number (H12, audit round 5). The number is
+  // computed by a scalar subquery AT INSERT TIME: read-then-insert raced
+  // under concurrency (two completions counted the same rows and minted
+  // the same number — the unique index then aborted one whole completion).
+  // The subquery sees rows inserted earlier in THIS transaction, so a run
+  // stays gap-free sequential; concurrent transactions collide on the
+  // unique index and the loser fails loudly for reconciliation to retry.
+  const year = new Date().getFullYear();
   const [receipt] = await tx
     .insert(receipts)
     .values({
       tenantId: input.tenantId,
       donationId: input.donationId,
-      receiptNumber: `RCT-${new Date().getFullYear()}-${String(Number(receiptCount) + 1).padStart(5, '0')}`,
+      receiptNumber: sql`(
+        SELECT 'RCT-' || ${year} || '-' || lpad(
+          ((SELECT count(*) FROM receipts WHERE tenant_id = ${input.tenantId}) + 1)::text,
+          5, '0')
+      )`,
     })
     .returning();
 

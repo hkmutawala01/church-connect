@@ -370,7 +370,23 @@ describe('H6: account security lifecycle', () => {
         .set('X-Forwarded-For', '10.66.1.97')
         .send({ email: EMAIL, password: 'StillWrong!7' });
       expect(relocking.status).toBe(401);
-      // …so the very next attempt, even with the RIGHT password, is 429.
+      // Audit round 5 (lockout): after a lock EXPIRES the owner gets a
+      // fresh grace — one wrong password does NOT instantly re-lock (that
+      // let anyone who knew the email keep its owner out forever). The
+      // RIGHT password now signs the owner back in…
+      const recovered = await request(app.getHttpServer())
+        .post('/v1/auth/login')
+        .set('X-Forwarded-For', '10.66.1.96')
+        .send({ email: EMAIL, password: PASSWORD });
+      expect(recovered.status).toBe(200);
+
+      // …and a fresh run of 5 wrong passwords still re-locks the account.
+      for (const ip of ['10.66.1.90', '10.66.1.91', '10.66.1.92', '10.66.1.93', '10.66.1.94']) {
+        await request(app.getHttpServer())
+          .post('/v1/auth/login')
+          .set('X-Forwarded-For', ip)
+          .send({ email: EMAIL, password: 'Wrong!7x7' });
+      }
       const relocked = await request(app.getHttpServer())
         .post('/v1/auth/login')
         .set('X-Forwarded-For', '10.66.1.96')
@@ -470,6 +486,87 @@ describe('H6: account security lifecycle', () => {
       .post('/v1/auth/reset-password')
       .send({ token, newPassword: 'ResetAgain!2026' });
     expect(again.status).toBe(401);
+  });
+});
+
+
+describe('H21: invoice reruns skip the invoiced and invoice the rest', () => {
+  let app: INestApplication;
+  beforeAll(async () => {
+    app = await bootApp();
+  });
+  afterAll(async () => {
+    await app?.close();
+  });
+  it('re-issuing does not block churches that have no invoice yet', async () => {
+    const pool = ownerPool();
+    try {
+      // Two live subscriptions for two tenants, both missing this month's invoice.
+      const { rows: subs } = await pool.query(
+        `SELECT ts.id AS subscription_id, ts.tenant_id
+           FROM tenant_subscriptions ts
+          WHERE ts.status <> 'cancelled'
+          ORDER BY ts.tenant_id
+          LIMIT 2`,
+      );
+      expect(subs.length).toBeGreaterThanOrEqual(2);
+
+      const issue = async () => {
+        const admin = await loginAs(app, 'platform@churchconnect.dev');
+        return authed(app, admin).post('/v1/platform/invoices/issue', {});
+      };
+      const first = await issue();
+      expect([200, 201]).toContain(first.status);
+      // The old loop aborted the whole transaction on the first "already
+      // invoiced" conflict — a church with no invoice got none (H21).
+      const rerun = await issue();
+      expect([200, 201]).toContain(rerun.status);
+      expect(rerun.body.created ?? 0).toBe(0); // nothing new on a rerun
+
+      // Every live subscription now HAS this month's invoice.
+      const { rows: missing } = await pool.query(
+        `SELECT ts.id
+           FROM tenant_subscriptions ts
+            LEFT JOIN subscription_invoices si
+              ON si.subscription_id = ts.id
+             AND date_trunc('month', si.period_start) = date_trunc('month', now())
+          WHERE ts.status <> 'cancelled' AND si.id IS NULL`,
+      );
+      expect(missing).toHaveLength(0);
+    } finally {
+      await pool.end();
+    }
+  });
+});
+
+describe('R1: MFA verification is a property of the SESSION, not of refresh', () => {
+  let app: INestApplication;
+  beforeAll(async () => {
+    app = await bootApp();
+  });
+  afterAll(async () => {
+    await app?.close();
+  });
+  it('refresh does not mint mfaVerified for an account without MFA', async () => {
+    const session = await loginAs(app, 'owner@hkm.example', testTenants.hkm);
+    // The demo owner has no MFA enrolled: the session was created without a
+    // verified code, so NO token from it may carry mfaVerified — otherwise
+    // one /auth/refresh call bypassed the production MFA requirement.
+    const refreshed = await authed(app, session).post('/v1/auth/refresh', { refreshToken: session.refreshToken });
+    expect(refreshed.status).toBe(200);
+    const payload = JSON.parse(
+      Buffer.from(refreshed.body.tokens.accessToken.split('.')[1], 'base64').toString(),
+    );
+    expect(payload.mfaVerified).toBeUndefined();
+
+    // Tenant selection inherits the same session state.
+    const selected = await authed(app, session).post('/v1/auth/select-tenant', { tenantId: testTenants.hkm });
+    if (selected.status === 200 && selected.body.tokens?.accessToken) {
+      const selPayload = JSON.parse(
+        Buffer.from(selected.body.tokens.accessToken.split('.')[1], 'base64').toString(),
+      );
+      expect(selPayload.mfaVerified).toBeUndefined();
+    }
   });
 });
 

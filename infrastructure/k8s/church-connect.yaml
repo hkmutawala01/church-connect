@@ -217,9 +217,6 @@ metadata:
   namespace: church-connect
   annotations:
     nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
-    # Restrict the M-Pesa callback paths to Safaricom's published ranges at
-    # the edge too (outermost layer — the API allowlist is the inner one).
-    nginx.ingress.kubernetes.io/whitelist-source-range: "196.201.214.0/24, 41.90.0.1"
 spec:
   tls:
     - hosts: [app.churchconnect.example, api.churchconnect.example]
@@ -241,6 +238,30 @@ spec:
           - path: /
             pathType: Prefix
             backend: { service: { name: web, port: { number: 3000 } } }
+---
+# N5 (audit round 5): the Safaricom allowlist lives ONLY on this dedicated
+# callback Ingress. Previously it sat on the main Ingress and blocked every
+# ordinary user from the web app and the API. nginx resolves overlapping
+# paths by longest match, so exactly the M-Pesa callback requests hit this
+# rule — REPLACE the CIDRs with Safaricom's confirmed published ranges.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: church-connect-mpesa-callbacks
+  namespace: church-connect
+  annotations:
+    nginx.ingress.kubernetes.io/whitelist-source-range: "196.201.214.0/24, 41.90.0.1"
+spec:
+  tls:
+    - hosts: [api.churchconnect.example]
+      secretName: church-connect-tls
+  rules:
+    - host: api.churchconnect.example
+      http:
+        paths:
+          - path: /v1/payments/mpesa
+            pathType: Prefix
+            backend: { service: { name: api, port: { number: 4000 } } }
 ---
 # Scheduled encrypted backups (audit round 3, M7): nightly 02:00 backup to a
 # dedicated PVC, 14-day local retention, AES-256-GCM sealed with the

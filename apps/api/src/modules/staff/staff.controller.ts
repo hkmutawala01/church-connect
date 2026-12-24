@@ -1,6 +1,7 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpException, HttpStatus, Param, Patch, Post, Req } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpException, HttpStatus, Param, Patch, Post, Req, Res } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
+import { ACCESS_COOKIE, REFRESH_COOKIE, accessCookieOptions, refreshCookieOptions } from '@church-connect/auth';
 import { z } from 'zod';
 import { uuidSchema } from '@church-connect/validation';
 import { Public, RequirePermissions, CurrentContext } from '../../common/auth.decorators';
@@ -125,6 +126,7 @@ export class StaffController {
   @Post('accept-invite')
   async acceptInvite(
     @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
     @Body(new ZodValidationPipe(acceptInviteSchema)) body: z.infer<typeof acceptInviteSchema>,
   ) {
     if (!(await this.rateLimit.consume({ key: `staff:accept:${clientIpOf(req)}`, limit: 10, windowMs: 60 * 60 * 1000 })).allowed) {
@@ -133,6 +135,16 @@ export class StaffController {
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
-    return this.staffService.acceptInvite(body, req.ip);
+    const result = await this.staffService.acceptInvite(body, req.ip);
+    // Audit round 5 (invitations): the page told a NEW invitee "you are
+    // signed in" while the tokens in this response were never stored — the
+    // web app's session is cookie-based. Set the same cookies the sign-in
+    // endpoint sets, so the message is true.
+    if (!result.mustSignIn) {
+      const isProd = process.env.NODE_ENV === 'production';
+      res.cookie(ACCESS_COOKIE, result.accessToken, accessCookieOptions(isProd));
+      res.cookie(REFRESH_COOKIE, result.refreshToken, refreshCookieOptions(isProd));
+    }
+    return result;
   }
 }

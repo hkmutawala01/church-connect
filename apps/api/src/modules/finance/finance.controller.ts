@@ -13,6 +13,7 @@ import {
 import { CurrentContext, RequirePermissions } from '../../common/auth.decorators';
 import type { TenantRequestContext } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
+import { AuditService } from '../../common/audit.service';
 import { z } from 'zod';
 import { GivingService } from './giving.service';
 import { AccountingService } from './accounting.service';
@@ -32,6 +33,7 @@ export class GivingController {
   constructor(
     private readonly givingService: GivingService,
     private readonly accountingService: AccountingService,
+    private readonly audit: AuditService,
   ) {}
 
   @Get('summary')
@@ -77,7 +79,17 @@ export class GivingController {
     @CurrentContext() ctx: TenantRequestContext,
     @Body(new ZodValidationPipe(donationCreateSchema)) body: Record<string, unknown>,
   ) {
-    return this.givingService.recordDonation(ctx.tenantId!, ctx.userId, body as never);
+    const result = await this.givingService.recordDonation(ctx.tenantId!, ctx.userId, body as never);
+    // H8 (audit round 5): finance edits are audit-logged like staff actions.
+    await this.audit.record({
+      action: 'giving.donation_recorded',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'donation',
+      resourceId: result.donation.id,
+      metadata: { fundId: result.donation.fundId, amount: result.donation.amount, channel: result.donation.channel, receiptNumber: result.receipt.receiptNumber },
+    });
+    return result;
   }
 
   @Get('pledges')
@@ -102,6 +114,7 @@ export class AccountingController {
   constructor(
     private readonly accountingService: AccountingService,
     private readonly givingService: GivingService,
+    private readonly audit: AuditService,
   ) {}
 
   @Get('accounts')
@@ -176,7 +189,17 @@ export class AccountingController {
     @CurrentContext() ctx: TenantRequestContext,
     @Body(new ZodValidationPipe(expenseCreateSchema)) body: Record<string, unknown>,
   ) {
-    return this.accountingService.createExpense(ctx.tenantId!, ctx.userId, body as never);
+    const result = await this.accountingService.createExpense(ctx.tenantId!, ctx.userId, body as never);
+    // H8 (audit round 5): finance edits are audit-logged.
+    await this.audit.record({
+      action: 'finance.expense_recorded',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'expense',
+      resourceId: result.id,
+      metadata: { amount: result.amount, category: result.category },
+    });
+    return result;
   }
 
   @Patch('expenses/:id/decision')

@@ -75,6 +75,7 @@ class InMemoryStore implements RateLimitStore {
 /** ── PostgreSQL store (shared across replicas) ──────────────────────────── */
 class PostgresStore implements RateLimitStore {
   private sweepAt = 0;
+  private readonly logger = new Logger('RateLimit');
 
   constructor(private readonly pool: Pool) {}
 
@@ -101,6 +102,10 @@ class PostgresStore implements RateLimitStore {
       this.sweepAt = now + 10 * 60 * 1000;
       void this.pool
         .query('DELETE FROM rate_limit_counters WHERE window_start < now() - interval \'2 hours\'')
+        // M8 (audit round 5): this DELETE previously failed SILENTLY (the
+        // app role lacked the grant) — log loudly so a recurrence is seen.
+        .then((r) => { if (r.rowCount && r.rowCount > 0) this.logger.debug(`rate-limit: cleaned ${r.rowCount} expired rows`); })
+        .catch((e) => this.logger.error(`[rate-limit] clean-up failed: ${e.message}`))
         .catch(() => undefined);
     }
 

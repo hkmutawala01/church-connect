@@ -86,6 +86,8 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
       ...write('members', 'families', 'visitors', 'attendance', 'ministries', 'groups', 'events', 'volunteers', 'worship', 'children', 'media', 'comms', 'documents', 'settings', 'users'),
       'members:export',
       'children:override',
+      'staff:read',
+      'staff:manage',
     ],
   },
   {

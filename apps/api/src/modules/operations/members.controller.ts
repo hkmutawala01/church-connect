@@ -9,11 +9,15 @@ import { CurrentContext, RequirePermissions } from '../../common/auth.decorators
 import type { TenantRequestContext } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
 import { MembersService } from './members.service';
+import { AuditService } from '../../common/audit.service';
 
 @ApiTags('members')
 @Controller('members')
 export class MembersController {
-  constructor(private readonly membersService: MembersService) {}
+  constructor(
+    private readonly membersService: MembersService,
+    private readonly audit: AuditService,
+  ) {}
 
   @Get()
   @RequirePermissions('members:read')
@@ -42,7 +46,17 @@ export class MembersController {
     @CurrentContext() ctx: TenantRequestContext,
     @Body(new ZodValidationPipe(memberCreateSchema)) body: Record<string, unknown>,
   ) {
-    return this.membersService.create(ctx.tenantId!, ctx.userId, body as never);
+    const created = await this.membersService.create(ctx.tenantId!, ctx.userId, body as never);
+    // H8 (audit round 5): member edits are audit-logged.
+    await this.audit.record({
+      action: 'members.member_created',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'member',
+      resourceId: created.id,
+      metadata: { membershipNumber: created.membershipNumber, name: `${created.firstName} ${created.lastName}`, status: created.status },
+    });
+    return created;
   }
 
   @Patch(':id')
@@ -52,6 +66,17 @@ export class MembersController {
     @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(memberUpdateSchema)) body: Record<string, unknown>,
   ) {
-    return this.membersService.update(ctx.tenantId!, ctx.userId, id, body as never);
+    const updated = await this.membersService.update(ctx.tenantId!, ctx.userId, id, body as never);
+    // H8 (audit round 5): member edits are audit-logged — record WHICH
+    // fields changed, never their values (members may edit sensitive data).
+    await this.audit.record({
+      action: 'members.member_updated',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'member',
+      resourceId: id,
+      metadata: { changedFields: Object.keys(body), status: updated.status },
+    });
+    return updated;
   }
 }

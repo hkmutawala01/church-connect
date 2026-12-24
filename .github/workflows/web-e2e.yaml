@@ -34,7 +34,10 @@ jobs:
           --health-retries 10
 
     env:
-      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/church_connect
+      # R4 (audit round 5): the app role, not the superuser — migration
+      # rejects anything else in DATABASE_URL, and the API must run under
+      # row-level security even in CI.
+      DATABASE_URL: postgres://church_app:church_app_e2e@127.0.0.1:5432/church_connect
       DATABASE_OWNER_URL: postgres://postgres:postgres@127.0.0.1:5432/church_connect
       JWT_SECRET: e2e-ci-secret-e2e-ci-secret-e2e-ci-secret
       ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef
@@ -57,6 +60,11 @@ jobs:
 
       - name: Build packages
         run: pnpm build
+
+      - name: Create the application role
+        run: |
+          psql "postgres://postgres:postgres@127.0.0.1:5432/postgres" \
+            -c "CREATE ROLE church_app LOGIN PASSWORD 'church_app_e2e'"
 
       - name: Apply migrations & policies
         run: pnpm db:migrate

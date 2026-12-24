@@ -76,6 +76,12 @@ exports.sessions = (0, pg_core_1.pgTable)('sessions', {
      * its session — which is then revoked entirely (token theft response).
      */
     prevRefreshTokenHash: (0, pg_core_1.text)('prev_refresh_token_hash'),
+    /**
+     * Audit round 5, R1: MFA completion is recorded ON THE SESSION when the
+     * TOTP code is verified. Refresh and tenant-select copy this value —
+     * enrolment alone never grants it in a token.
+     */
+    mfaVerifiedAt: (0, pg_core_1.timestamp)('mfa_verified_at', { withTimezone: true }),
     tenantId: (0, pg_core_1.uuid)('tenant_id').references(() => platform_1.tenants.id, { onDelete: 'set null' }),
     userAgent: (0, pg_core_1.text)('user_agent'),
     ip: (0, pg_core_1.text)('ip'),

@@ -26,6 +26,9 @@ const def = (resource: string, action: string, description: string): PermissionD
 });
 
 export const PERMISSION_DEFINITIONS: PermissionDefinition[] = [
+  // Audit round 5, R2: staff:read complements staff:manage below; both
+  // now sync into the permissions table on EVERY migrate.
+  def('staff', 'read', 'View the church staff directory'),
   // ── Platform (SaaS operator) ─────────────────────────────────────────
   def('platform:tenants', 'read', 'View the tenant registry and tenant details'),
   def('platform:tenants', 'write', 'Create, approve, suspend and re-activate tenants'),

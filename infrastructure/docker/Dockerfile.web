@@ -35,5 +35,8 @@ COPY --from=build /app/apps/web/package.json ./apps/web/
 COPY --from=build /app/apps/web/.next ./apps/web/.next
 COPY --from=build /app/apps/web/public ./apps/web/public
 USER app
+WORKDIR /app/apps/web
 EXPOSE 3000
-CMD ["node", "apps/web/node_modules/next/dist/bin/next", "start"]
+# R3 (audit round 5): `next start` resolves the build from the working
+# directory — previously it ran from /app, where there is no .next build.
+CMD ["node", "node_modules/next/dist/bin/next", "start"]

@@ -80,15 +80,46 @@ export class MpesaService {
   }
 
   /**
+   * C1 (audit round 5): a deployment without Daraja credentials must never
+   * accept money traffic. Previously production silently fell back to
+   * simulated mode — in which the callback IS the trusted confirmation —
+   * so a forged callback could complete a gift. Refuse instead.
+   * MPESA_ALLOW_SIMULATED=explicitly-acknowledged-simulation is the
+   * documented escape hatch for staging environments.
+   */
+  private assertMoneySafe(): void {
+    if (this.liveClient) return;
+    if (
+      process.env.NODE_ENV === 'production' &&
+      process.env.MPESA_ALLOW_SIMULATED !== 'explicitly-acknowledged-simulation'
+    ) {
+      throw new ServiceUnavailableException(
+        'M-Pesa is not configured on this deployment (no Daraja credentials). ' +
+          'Money operations are refused rather than running in simulated mode, ' +
+          'where a forged callback could complete a gift. Configure MPESA_SHORTCODE / ' +
+          'MPESA_PASSKEY / MPESA_ENV, or set MPESA_ALLOW_SIMULATED=explicitly-acknowledged-simulation on a staging system.',
+      );
+    }
+  }
+
+  /**
    * Start an M-Pesa gift: pending donation + initiated payment + (live)
    * STK push to the member's phone. Nothing is receipted or posted yet.
    */
   async initiate(tenantId: string, userId: string, input: InitiateMpesaInput) {
-    const amountMinor = toMinorUnits(input.amount); // throws on malformed input
-    if (amountMinor < MPESA_MIN_MINOR) throw new ServiceUnavailableException('Minimum M-Pesa gift is KES 1.00.');
-    if (amountMinor > MPESA_MAX_MINOR) throw new ServiceUnavailableException('Amount exceeds the M-Pesa per-transaction limit.');
+    this.assertMoneySafe();
+    const requestedMinor = toMinorUnits(input.amount); // throws on malformed input
+    if (requestedMinor < MPESA_MIN_MINOR) throw new ServiceUnavailableException('Minimum M-Pesa gift is KES 1.00.');
+    if (requestedMinor > MPESA_MAX_MINOR) throw new ServiceUnavailableException('Amount exceeds the M-Pesa per-transaction limit.');
     const phone = normaliseMsisdn(input.phone);
+    // C2 (audit round 5): Kenyan M-Pesa STK prompts are WHOLE shillings —
+    // the member confirms the rounded total on their phone. The donation
+    // records the amount actually charged, so the STK prompt, the callback
+    // and the ledger agree (previously a KES 10.50 gift was charged 11 and
+    // then marked failed on the amount check).
+    const amountMinor = Math.round(requestedMinor / 100) * 100;
     const amount = fromMinorUnits(amountMinor);
+    const requestedAmount = fromMinorUnits(requestedMinor);
     const donationDate = new Date().toISOString().slice(0, 10);
 
     // Resolve the fund (and its income account) before anything is written.
@@ -148,7 +179,10 @@ export class MpesaService {
           channel: 'mobile_money',
           donationDate,
           status: 'pending',
-          notes: input.notes,
+          notes:
+            requestedMinor === amountMinor
+              ? input.notes
+              : [input.notes, `Charged KES ${amount} (rounded from ${requestedAmount})`].filter(Boolean).join(' — '),
         })
         .returning({ id: donations.id });
 
@@ -220,27 +254,73 @@ export class MpesaService {
    * not retry forever; unknown refs are logged and accepted.
    */
   async handleCallback(tenantId: string, rawBody: unknown): Promise<{ ResultCode: number; ResultDesc: string }> {
+    this.assertMoneySafe(); // C1: no trusted-callback processing without credentials
     const cb = this.parseCallback(rawBody);
     if (!cb) return { ResultCode: 0, ResultDesc: 'Accepted (unrecognised payload)' };
 
-    // Idempotency: one hash = one processing. A replayed callback hits the
-    // unique index and is acknowledged without side effects.
+    // Idempotency: one hash = one COMPLETE processing. H11 (audit round 5):
+    // the row is first recorded as 'received' and only flipped to
+    // 'processed' after the outcome is durable. A crash or transient error
+    // mid-processing leaves 'received' — Safaricom's retry then REPROCESSES
+    // it instead of being dropped (the completion path is itself idempotent
+    // via the status re-check).
     const payloadHash = createHash('sha256').update(JSON.stringify(rawBody)).digest('hex');
-    const firstSeen = await runAsTenant(this.db, tenantId, async (tx) => {
+    let firstSeen = await runAsTenant(this.db, tenantId, async (tx) => {
       try {
         await tx.insert(paymentCallbacks).values({
           tenantId,
           provider: 'mpesa',
           externalRef: cb.checkoutRequestId,
           payloadHash,
-          outcome: 'processed',
+          outcome: 'received',
         });
         return true;
       } catch {
+        // The insert transaction is now aborted (a duplicate hash, or a
+        // transient error) — never query inside it; decide below instead.
         return false;
       }
     });
-    if (!firstSeen) return { ResultCode: 0, ResultDesc: 'Duplicate callback — already processed' };
+    if (!firstSeen) {
+      // A duplicate payload hash: fully processed → ignore; still
+      // 'received' → a previous attempt died mid-processing, so RETRY it
+      // (the completion path is itself idempotent via the status re-check).
+      const [existing] = await runAsTenant(this.db, tenantId, async (tx) =>
+        tx
+          .select({ outcome: paymentCallbacks.outcome })
+          .from(paymentCallbacks)
+          .where(eq(paymentCallbacks.payloadHash, payloadHash))
+          .limit(1),
+      );
+      if (existing?.outcome !== 'received') {
+        return { ResultCode: 0, ResultDesc: 'Duplicate callback — already processed' };
+      }
+    }
+
+    try {
+      const result = await this.processCallback(tenantId, cb, payloadHash);
+      await runAsTenant(this.db, tenantId, async (tx) => {
+        await tx
+          .update(paymentCallbacks)
+          .set({ outcome: 'processed' })
+          .where(eq(paymentCallbacks.payloadHash, payloadHash));
+      });
+      return result;
+    } catch (err) {
+      // H11: the recording was made too early — roll it back so the
+      // provider's retry is processed fresh instead of being dropped.
+      await runAsTenant(this.db, tenantId, async (tx) => {
+        await tx.delete(paymentCallbacks).where(eq(paymentCallbacks.payloadHash, payloadHash));
+      }).catch(() => undefined);
+      throw err;
+    }
+  }
+
+  private async processCallback(
+    tenantId: string,
+    cb: NonNullable<ReturnType<MpesaService['parseCallback']>>,
+    payloadHash: string,
+  ): Promise<{ ResultCode: number; ResultDesc: string }> {
 
     const payment = await runAsTenant(this.db, tenantId, async (tx) => {
       const [row] = await tx
@@ -431,6 +511,7 @@ export class MpesaService {
    * state through the callback endpoint itself.
    */
   async reconcile(tenantId: string, userId: string): Promise<{ mode: string; checked: number; completed: number; failed: number; stillPending: number }> {
+    this.assertMoneySafe();
     const stale = await runAsTenant(this.db, tenantId, async (tx) => {
       const cutoff = new Date(Date.now() - 3 * 60 * 1000);
       return tx

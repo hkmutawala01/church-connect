@@ -171,6 +171,56 @@ Legend: **Implemented** (works end-to-end) · **Partial** (core path works, gaps
 | Church governance sign-off (roles, financial authority) | Pending |
 
 
+## Audit round 5 — follow-up report (latest)
+
+Follow-up audit (24 December 2026): "much better, but still do not deploy."
+All four R-priorities, every newly confirmed fault and the reachable
+earlier remainders are implemented and tested (168 checks green, both
+drills pass):
+- R1 closed: MFA completion is recorded ON THE SESSION (sessions.mfa_verified_at,
+  migration 0011) when the TOTP code is verified; refresh and tenant-select
+  copy the SESSION's value — enrolment alone never grants it. Regression
+  test: a no-MFA refresh cannot mint mfaVerified.
+- R2 closed: an idempotent, non-destructive permission/role sync runs on
+  EVERY migrate (role-sync.ts); staff:manage/staff:read reach upgraded
+  databases; onboarding uses the sync (no demo-church role copying, no
+  is_demo owner, argon2id one-time password); the seed refuses to run in
+  production. Covered by the new role-sync test file.
+- R3 closed: compose runs the production way — a db-init step creates the
+  non-superuser church_owner role, migrate and the API connect via
+  church_app, full-length secrets; the web image starts Next.js from
+  apps/web.
+- R4 closed: turbo.json passes the deployment env through (globalEnv, the
+  turbo-2.x spelling — passThroughEnv is rejected by this version); the
+  browser-test workflow creates and connects as church_app.
+- N5 closed: the Safaricom allowlist moved to a dedicated callback-path
+  Ingress; the main Ingress serves the web app and API normally.
+- C1 closed: without Daraja credentials production REFUSES money traffic
+  (initiate/callback/reconcile) instead of trusting simulated callbacks;
+  MPESA_ALLOW_SIMULATED is the documented staging escape hatch.
+- C2 closed: KES STK prompts are whole shillings — the donation records
+  the CHARGED amount, so prompt, callback and ledger agree.
+- N2 closed: journal re-dated to ≤ today, and migrate re-aligns recorded
+  hashes to the current journal so upgrades from every earlier upload
+  apply cleanly (verified by the upgrade drill).
+- Newly confirmed faults closed: invitations set real session cookies;
+  H21 invoices skip idempotently without aborting (ON CONFLICT DO NOTHING);
+  M8 grants DELETE on rate_limit_counters and clean-ups log failures; the
+  lockout gives a fresh grace after expiry (re-lock needs 5 new wrong
+  passwords); H11 callbacks are retryable (recorded 'received' → 'processed'
+  only after the outcome is durable, rolled back on error); H8 audit-logs
+  finance, care and member edits; N6 restore requires DATABASE_URL; N11
+  gates every hash/verify site; guard-refused requests are counted in the
+  metrics; H7 rejects control characters in redirects; M5 re-swept (only
+  non-uuid :slug params remain, looked up by value); M6 rate-limits the
+  member STK route; M13 adds the child_checkins_active_uq partial index
+  (one ACTIVE check-in per child per day, 409 on duplicates) and bounds
+  the attempt counter; H12 receipt numbering is computed at insert time.
+
+Still open by design (unchanged from the audit's own list): N9/M1 email
+delivery, C3, C6, H5, H9, H12 (reversal leg), H14, H15, H16, H19, H20, M7,
+M10, and the independent penetration test before release.
+
 ## Audit round 4 — re-audit pass (latest)
 
 A line-by-line verification of the fourth audit report against the code

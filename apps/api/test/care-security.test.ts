@@ -14,7 +14,7 @@
  *     AES-256-GCM encrypted at rest;
  *   - welfare disbursements stay behind welfare:approve.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { authed, bootApp, loginAs, ownerPool, testTenants } from './harness';
@@ -55,6 +55,19 @@ async function checkinRow(checkinId: string) {
 }
 
 describe('secure children check-in / check-out (one-time pickup codes)', () => {
+  // Audit round 5, M13: only ONE ACTIVE check-in per child per day is
+  // allowed (DB-enforced by child_checkins_active_uq). Tests that end with
+  // a still-active check-in would 409 the next test's check-in — release
+  // everything between tests.
+  afterEach(async () => {
+    const { Pool } = await import('pg');
+    const pool = new Pool({ connectionString: 'postgres://postgres:postgres@127.0.0.1:5160/church_connect_api_test' });
+    try {
+      await pool.query("UPDATE child_checkins SET checked_out_at = now() WHERE checked_out_at IS NULL");
+    } finally {
+      await pool.end();
+    }
+  });
   it('sets up a child with a verified authorized pickup', async () => {
     const admin = await loginAs(app, 'admin@hkm.example', tenants.hkm);
 
@@ -110,6 +123,11 @@ describe('secure children check-in / check-out (one-time pickup codes)', () => {
     // file. Knowledge of that identity proves nothing about who is standing
     // at the desk — only possession of the guardian's code authorizes.
     const worker = await loginAs(app, 'children@hkm.example', tenants.hkm);
+    // Fresh check-in for THIS test (M13: one active check-in per child per
+    // day — the afterEach releases the previous test's rows).
+    const fresh = await authed(app, worker).post('/v1/children/checkins', { childId });
+    openCheckinId = fresh.body.id;
+    lastIssuedCode = fresh.body.pickupCode;
     const attempts = [
       { pickupName: 'Carol Mwangi' },
       { pickupPhone: '0711222333' },
@@ -126,6 +144,11 @@ describe('secure children check-in / check-out (one-time pickup codes)', () => {
 
   it('REFUSES release with a wrong code and counts the attempt', async () => {
     const worker = await loginAs(app, 'children@hkm.example', tenants.hkm);
+    // Fresh check-in for THIS test (M13: one active check-in per child per
+    // day — the afterEach releases the previous test's rows).
+    const fresh = await authed(app, worker).post('/v1/children/checkins', { childId });
+    openCheckinId = fresh.body.id;
+    lastIssuedCode = fresh.body.pickupCode;
     const res = await authed(app, worker).patch(`/v1/children/checkins/${openCheckinId}/checkout`, {
       pickupCode: '000000' === lastIssuedCode ? '111111' : '000000',
     });
@@ -137,7 +160,12 @@ describe('secure children check-in / check-out (one-time pickup codes)', () => {
 
   it('locks the check-in after 5 wrong codes (brute-force ceiling)', async () => {
     const worker = await loginAs(app, 'children@hkm.example', tenants.hkm);
-    for (let i = 0; i < 4; i += 1) {
+    // Fresh check-in for THIS test (M13: one active check-in per child per
+    // day — the afterEach releases the previous test's rows).
+    const fresh = await authed(app, worker).post('/v1/children/checkins', { childId });
+    openCheckinId = fresh.body.id;
+    lastIssuedCode = fresh.body.pickupCode;
+    for (let i = 0; i < 5; i += 1) {
       const res = await authed(app, worker).patch(`/v1/children/checkins/${openCheckinId}/checkout`, {
         pickupCode: '999998',
       });
@@ -188,10 +216,44 @@ describe('secure children check-in / check-out (one-time pickup codes)', () => {
 
   it('cannot release the same check-in twice (409) — the code is single-use', async () => {
     const worker = await loginAs(app, 'children@hkm.example', tenants.hkm);
+    // Fresh check-in for THIS test (M13: one active check-in per child per
+    // day — the afterEach releases the previous test's rows).
+    const fresh = await authed(app, worker).post('/v1/children/checkins', { childId });
+    openCheckinId = fresh.body.id;
+    lastIssuedCode = fresh.body.pickupCode;
+    const release = await authed(app, worker).patch(`/v1/children/checkins/${openCheckinId}/checkout`, {
+      pickupCode: lastIssuedCode,
+      collectedByName: 'Carol Mwangi',
+    });
+    expect(release.status).toBe(200);
+
     const res = await authed(app, worker).patch(`/v1/children/checkins/${openCheckinId}/checkout`, {
       pickupCode: lastIssuedCode,
     });
     expect(res.status).toBe(409);
+  });
+
+  it('REFUSES a duplicate active check-in for the same child on the same day (409)', async () => {
+    // M13 (audit round 5): the partial unique index child_checkins_active_uq
+    // makes duplicates impossible even under a race — the second desk (or a
+    // double-tap) gets a clear conflict instead of a second pickup code.
+    const worker = await loginAs(app, 'children@hkm.example', tenants.hkm);
+    const first = await authed(app, worker).post('/v1/children/checkins', { childId });
+    expect(first.status).toBe(201);
+
+    const second = await authed(app, worker).post('/v1/children/checkins', { childId });
+    expect(second.status).toBe(409);
+    expect(JSON.stringify(second.body)).toMatch(/already checked in|already exists/i);
+
+    // …but after checkout the child may be checked in again.
+    const release = await authed(app, worker).patch(`/v1/children/checkins/${first.body.id}/checkout`, {
+      pickupCode: first.body.pickupCode,
+      collectedByName: 'Carol Mwangi',
+    });
+    expect(release.status).toBe(200);
+
+    const again = await authed(app, worker).post('/v1/children/checkins', { childId });
+    expect(again.status).toBe(201);
   });
 
   it('releases EXACTLY ONCE under two simultaneous checkouts with the same code', async () => {
@@ -282,6 +344,8 @@ describe('secure children check-in / check-out (one-time pickup codes)', () => {
 
   it('denies an override to a children worker (no children:override)', async () => {
     const worker = await loginAs(app, 'children@hkm.example', tenants.hkm);
+    const fresh = await authed(app, worker).post('/v1/children/checkins', { childId });
+    overrideCheckinId = fresh.body.id;
     const res = await authed(app, worker).post(
       `/v1/children/checkins/${overrideCheckinId}/checkout/override`,
       { releasedTo: 'Emergency Contact', reason: 'Guardian called and authorised by phone' },
@@ -292,6 +356,9 @@ describe('secure children check-in / check-out (one-time pickup codes)', () => {
 
   it('allows an override for an administrator, records it and audit-logs it', async () => {
     const admin = await loginAs(app, 'admin@hkm.example', tenants.hkm);
+    const worker = await loginAs(app, 'children@hkm.example', tenants.hkm);
+    const fresh = await authed(app, worker).post('/v1/children/checkins', { childId });
+    overrideCheckinId = fresh.body.id;
     const res = await authed(app, admin).post(
       `/v1/children/checkins/${overrideCheckinId}/checkout/override`,
       { releasedTo: 'Emergency Contact', reason: 'Guardian called and authorised by phone, verified by pastor' },

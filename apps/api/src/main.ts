@@ -90,7 +90,7 @@ async function bootstrap() {
     credentials: true,
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
   });
-  app.useGlobalFilters(new AllExceptionsFilter());
+  app.useGlobalFilters(new AllExceptionsFilter(app.get(MetricsService)));
   // The interceptor counts Prometheus metrics (audit round 3, M6) — pull the
   // shared MetricsService from the DI container.
   app.useGlobalInterceptors(new LoggingInterceptor(app.get(MetricsService)));

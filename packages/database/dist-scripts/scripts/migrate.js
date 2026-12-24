@@ -17,7 +17,9 @@ const node_path_1 = __importDefault(require("node:path"));
 const pg_1 = require("pg");
 const node_postgres_1 = require("drizzle-orm/node-postgres");
 const migrator_1 = require("drizzle-orm/node-postgres/migrator");
+const node_crypto_1 = require("node:crypto");
 const config_1 = require("@church-connect/config");
+const role_sync_1 = require("../src/role-sync");
 const env_1 = require("./env");
 /**
  * Bootstrap the runtime role BEFORE any schema migration (audit round 3,
@@ -65,6 +67,30 @@ async function applyMigrations(ownerUrl, appDatabaseUrl) {
     const pool = new pg_1.Pool({ connectionString: ownerUrl, max: 1 });
     try {
         await ensureRuntimeRole(pool, appDatabaseUrl);
+        // Audit round 5, N2: installs created from earlier uploads recorded
+        // migration timestamps dated in the future (up to 2027-01-01) — drizzle
+        // applies only entries NEWER than the last recorded one, so every
+        // migration generated before that date would be silently skipped, and
+        // databases installed from earlier uploads could miss or re-run entries.
+        // The journal is the source of truth: any recorded row whose SQL HASH
+        // matches a current folder migration is re-dated to that migration's
+        // timestamp. Real upgrade scenarios all converge: every applied entry
+        // aligns with the journal, and everything not yet applied runs in order.
+        try {
+            const { rows: recorded } = await pool.query('SELECT hash FROM drizzle.__drizzle_migrations');
+            const journalPath = node_path_1.default.join(env_1.PACKAGE_ROOT, 'drizzle/meta/_journal.json');
+            const journal = JSON.parse(node_fs_1.default.readFileSync(journalPath, 'utf8'));
+            for (const entry of journal.entries) {
+                const sqlText = node_fs_1.default.readFileSync(node_path_1.default.join(env_1.PACKAGE_ROOT, 'drizzle', `${entry.tag}.sql`)).toString();
+                const hash = (0, node_crypto_1.createHash)('sha256').update(sqlText).digest('hex');
+                if (recorded.some((r) => r.hash === hash)) {
+                    await pool.query('UPDATE drizzle.__drizzle_migrations SET created_at = $1 WHERE hash = $2 AND created_at <> $1', [entry.when, hash]);
+                }
+            }
+        }
+        catch {
+            /* fresh database — nothing recorded yet */
+        }
         const db = (0, node_postgres_1.drizzle)(pool);
         await (0, migrator_1.migrate)(db, { migrationsFolder: node_path_1.default.join(env_1.PACKAGE_ROOT, 'drizzle') });
         console.log('Schema migrations applied.');
@@ -88,6 +114,12 @@ async function applyMigrations(ownerUrl, appDatabaseUrl) {
             await pool.query('INSERT INTO __policy_migrations (name) VALUES ($1)', [file]);
             console.log(`Policy migration applied: ${file}`);
         }
+        // Audit round 5, R2: permissions + system role templates are synced on
+        // EVERY migrate — idempotent and non-destructive — so upgraded
+        // databases receive new permissions (e.g. staff:manage) and new
+        // tenants get their roles without depending on the demo seed.
+        await (0, role_sync_1.syncRolesAndPermissions)(pool);
+        console.log('Permission catalog and role templates synced.');
     }
     finally {
         await pool.end();

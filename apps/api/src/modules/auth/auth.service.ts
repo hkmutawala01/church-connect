@@ -169,7 +169,9 @@ export class AuthService {
       throw new ConflictException('An account with this email already exists.');
     }
 
-    const passwordHash = await hashPassword(input.password);
+    // N11 (audit round 5): registration hashes go through the memory
+    // gate too — not just login. Each argon2id hash costs 128 MiB.
+    const passwordHash = await this.hashGate(() => hashPassword(input.password));
     const [user] = await this.db
       .insert(users)
       .values({
@@ -259,6 +261,14 @@ export class AuthService {
     if (user?.lockedUntil && user.lockedUntil.getTime() > Date.now()) {
       throw this.lockedResponse(user.lockedUntil);
     }
+    // Audit round 5 (lockout): an EXPIRED lock means the previous failures
+    // have been served — reset the counter so re-locking requires a fresh
+    // run of ACCOUNT_LOCKOUT_THRESHOLD wrong passwords. Without this, one
+    // wrong password after expiry re-locked instantly, letting anyone who
+    // knows an email keep its owner permanently locked out.
+    if (user?.lockedUntil) {
+      await this.clearFailedLogins(user.id);
+    }
 
     const passwordOk = user
       ? await this.hashGate(() => verifyPassword(input.password, user.passwordHash).catch(() => false))
@@ -287,6 +297,8 @@ export class AuthService {
 
     // Successful password: clear the failure counter before the session.
     await this.clearFailedLogins(user.id);
+    // No second factor was verified in this flow — the session carries NO
+    // MFA completion (audit round 5, R1): only loginMfa below can set it.
     const issued = await this.createSession(user.id, null, input.ip, input.userAgent);
     const memberships = await this.getMemberships(user.id);
 
@@ -374,7 +386,9 @@ export class AuthService {
     }
 
     await this.clearFailedLogins(user.id);
-    const issued = await this.createSession(user.id, null, input.ip, input.userAgent);
+    // Audit round 5, R1: the TOTP code WAS verified in this flow — this is
+    // the only path that sets MFA completion on the session.
+    const issued = await this.createSession(user.id, null, input.ip, input.userAgent, true);
     const memberships = await this.getMemberships(user.id);
     await this.audit.record({
       action: backupUsed ? 'auth.login_mfa_backup' : 'auth.login_mfa',
@@ -517,7 +531,7 @@ export class AuthService {
     if (!row?.enabledAt) {
       throw new ConflictException('Multi-factor authentication is not enabled.');
     }
-    const passwordOk = await verifyPassword(input.password, row.passwordHash).catch(() => false);
+    const passwordOk = await this.hashGate(() => verifyPassword(input.password, row.passwordHash).catch(() => false));
     if (!passwordOk) {
       throw new UnauthorizedException('Invalid email or password.');
     }
@@ -558,7 +572,7 @@ export class AuthService {
     if (!row?.enabledAt) {
       throw new ConflictException('Multi-factor authentication is not enabled.');
     }
-    const passwordOk = await verifyPassword(password, row.passwordHash).catch(() => false);
+    const passwordOk = await this.hashGate(() => verifyPassword(password, row.passwordHash).catch(() => false));
     if (!passwordOk) {
       throw new UnauthorizedException('Invalid email or password.');
     }
@@ -624,18 +638,22 @@ export class AuthService {
     }
 
     const session = await this.buildSession(userId, userEmail, verified.tenantId);
-    const mfaRow = await this.db
-      .select({ mfaEnabledAt: users.mfaEnabledAt })
-      .from(users)
-      .where(eq(users.id, userId))
-      .limit(1);
+    // Audit round 5, R1: tenant-selected tokens inherit the SESSION's MFA
+    // completion, not the account's enrolment.
+    const mfaRow = sessionId
+      ? await this.db
+          .select({ mfaVerifiedAt: sessions.mfaVerifiedAt })
+          .from(sessions)
+          .where(eq(sessions.id, sessionId))
+          .limit(1)
+      : [];
     const { token, expiresAt } = await signAccessToken(
       {
         sub: userId,
         email: userEmail,
         name: userName,
         tenantId: verified.tenantId,
-        ...(mfaRow[0]?.mfaEnabledAt ? { mfaVerified: true as const } : {}),
+        ...(mfaRow[0]?.mfaVerifiedAt ? { mfaVerified: true as const } : {}),
         sid: sessionId ?? undefined,
       },
       this.secret,
@@ -697,6 +715,9 @@ export class AuthService {
         id: sessions.id,
         userId: sessions.userId,
         tenantId: sessions.tenantId,
+        // Audit round 5, R1: the refreshed token inherits THE SESSION's MFA
+        // state — a no-MFA session can never refresh into a privileged one.
+        mfaVerifiedAt: sessions.mfaVerifiedAt,
       });
 
     const session = rotated[0];
@@ -757,7 +778,7 @@ export class AuthService {
         name,
         ...(session.tenantId ? { tenantId: session.tenantId } : {}),
         ...(user.isPlatformUser ? { platform: 'on' as const } : {}),
-        mfaVerified: true,
+        ...(session.mfaVerifiedAt ? { mfaVerified: true as const } : {}),
         sid: session.id,
       },
       this.secret,
@@ -811,12 +832,12 @@ export class AuthService {
       .where(eq(users.id, input.userId))
       .limit(1);
     if (!row) throw new UnauthorizedException('Account not found.');
-    const ok = await verifyPassword(input.currentPassword, row.passwordHash).catch(() => false);
+    const ok = await this.hashGate(() => verifyPassword(input.currentPassword, row.passwordHash).catch(() => false));
     if (!ok) throw new UnauthorizedException('The current password is not correct.');
 
     await this.db
       .update(users)
-      .set({ passwordHash: await hashPassword(input.newPassword), passwordChangedAt: new Date(), updatedAt: new Date() })
+      .set({ passwordHash: await this.hashGate(() => hashPassword(input.newPassword)), passwordChangedAt: new Date(), updatedAt: new Date() })
       .where(eq(users.id, input.userId));
 
     await this.db
@@ -876,7 +897,7 @@ export class AuthService {
     if (!row) throw new UnauthorizedException('This reset link is invalid or has expired.');
     await this.db
       .update(users)
-      .set({ passwordHash: await hashPassword(input.newPassword), passwordChangedAt: new Date(), updatedAt: new Date() })
+      .set({ passwordHash: await this.hashGate(() => hashPassword(input.newPassword)), passwordChangedAt: new Date(), updatedAt: new Date() })
       .where(eq(users.id, row.userId));
     await this.revokeAllUserSessions(row.userId);
     await this.audit.record({
@@ -979,6 +1000,7 @@ export class AuthService {
     tenantId: string | null,
     ip?: string,
     userAgent?: string,
+    mfaVerified = false,
   ): Promise<IssuedTokens> {
     const [session] = await this.db
       .insert(sessions)
@@ -989,6 +1011,9 @@ export class AuthService {
         userAgent,
         ip,
         expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_MS),
+        // Audit round 5, R1: MFA completion is a property OF THE SESSION —
+        // only loginMfa (which verified a TOTP code) ever sets it.
+        mfaVerifiedAt: mfaVerified ? new Date() : null,
       })
       .returning({ id: sessions.id });
 
@@ -998,7 +1023,7 @@ export class AuthService {
       .set({ refreshTokenHash: hashToken(refreshToken) })
       .where(eq(sessions.id, session.id));
 
-    const tokens = await this.issueTokens(userId, tenantId, session.id);
+    const tokens = await this.issueTokens(userId, tenantId, session.id, mfaVerified);
     return { tokens: { ...tokens, refreshToken }, sessionId: session.id };
   }
 
@@ -1006,9 +1031,10 @@ export class AuthService {
     userId: string,
     tenantId: string | null,
     sessionId: string,
+    mfaVerified: boolean,
   ): Promise<{ accessToken: string; accessExpiresAt: string }> {
     const rows = await this.db
-      .select({ email: users.email, isPlatformUser: users.isPlatformUser, mfaEnabledAt: users.mfaEnabledAt })
+      .select({ email: users.email, isPlatformUser: users.isPlatformUser })
       .from(users)
       .where(eq(users.id, userId))
       .limit(1);
@@ -1020,7 +1046,10 @@ export class AuthService {
         name: user.email,
         ...(tenantId ? { tenantId } : {}),
         ...(user.isPlatformUser ? { platform: 'on' as const } : {}),
-        ...(user.mfaEnabledAt ? { mfaVerified: true as const } : {}),
+        // Audit round 5, R1: the mfaVerified claim reflects THE SESSION's
+        // verification state, passed in by the caller — enrolment alone
+        // never grants it.
+        ...(mfaVerified ? { mfaVerified: true as const } : {}),
         sid: sessionId,
       },
       this.secret,

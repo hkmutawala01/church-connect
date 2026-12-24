@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpException, Param, Patch, Post, ServiceUnavailableException } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
 import { uuidSchema } from '@church-connect/validation';
@@ -6,6 +6,7 @@ import { CurrentContext } from '../../common/auth.decorators';
 import type { TenantRequestContext } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
 import { PushService } from '../digital/push.service';
+import { RateLimitService } from '../../common/rate-limit.service';
 import { MeService } from './me.service';
 
 const prayerCreateSchema = z.object({
@@ -51,6 +52,7 @@ export class MeController {
   constructor(
     private readonly meService: MeService,
     private readonly pushService: PushService,
+    private readonly rateLimit: RateLimitService,
   ) {}
 
   @Get()
@@ -126,6 +128,17 @@ export class MeController {
     @CurrentContext() ctx: TenantRequestContext,
     @Body(new ZodValidationPipe(giveSchema)) body: Record<string, unknown>,
   ) {
+    // M6 (audit round 5): the member STK route triggers a real Safaricom
+    // prompt — same abuse guard as the staff route. per user, per minute.
+    const limiter = await this.rateLimit.consume({
+      key: `mpesa-stk:${ctx.userId}`,
+      limit: 5,
+      windowMs: 60 * 1000,
+    });
+    if (!limiter.allowed) {
+      if (limiter.degraded) throw new ServiceUnavailableException('Rate limiter unavailable — try again later.');
+      throw new HttpException('Too many giving prompts — wait a minute and try again.', 429);
+    }
     return this.meService.give(ctx.tenantId!, ctx.userId, body as never);
   }
 

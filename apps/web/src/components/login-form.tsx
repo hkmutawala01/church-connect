@@ -47,9 +47,19 @@ export function LoginForm() {
 
   function destinationFor(session: AuthSession): string {
     const next = params.get('next');
-    // Audit round 4, H7: only SAME-ORIGIN paths — reject protocol-relative
-    // ('//evil.com') and backslash tricks ('/\\evil.com').
-    if (next && next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/\\') && !next.includes('\\')) {
+    // Audit round 4, H7 + round 5: only SAME-ORIGIN paths — reject
+    // protocol-relative ('//evil.com') and backslash tricks ('/\\evil.com'),
+    // and ANY control character: browsers strip tab/newline/CR from URLs
+    // BEFORE parsing, so '/\t/evil.com' passed the old check but the
+    // browser navigated to '//evil.com' — off-site.
+    if (
+      next &&
+      next.startsWith('/') &&
+      !next.startsWith('//') &&
+      !next.startsWith('/\\') &&
+      !next.includes('\\') &&
+      !/[\u0000-\u001f\u007f]/.test(next)
+    ) {
       return next;
     }
     if (session.user.isPlatformUser && !session.membership) return '/platform';

@@ -273,26 +273,38 @@ export class PlatformService {
 
       let created = 0;
       let skipped = 0;
-      let index = 0;
+      // H21 (audit round 5): the old loop wrapped every insert in a
+      // catch inside ONE transaction. The first "already invoiced" conflict
+      // aborted the transaction, so every subscription AFTER it failed
+      // as 'skipped' — a church with no invoice got none. ON CONFLICT DO
+      // NOTHING skips idempotently without aborting; the number is computed
+      // at insert time (sequential within a run; concurrent runs collide
+      // loudly on the unique index instead of silently skipping).
       for (const sub of subs) {
-        index += 1;
-        try {
-          await tx.insert(subscriptionInvoices).values({
+        const inserted = await tx
+          .insert(subscriptionInvoices)
+          .values({
             tenantId: sub.tenantId,
             subscriptionId: sub.subscriptionId,
-            invoiceNumber: `INV-${now.getUTCFullYear()}${String(now.getUTCMonth() + 1).padStart(2, '0')}-${String(index).padStart(4, '0')}`,
+            invoiceNumber: sql`(
+              SELECT 'INV-' || to_char(${periodStart}::date, 'YYYYMM') || '-' || lpad(
+                ((SELECT count(*) FROM subscription_invoices WHERE period_start = ${periodStart}::date) + 1)::text, 4, '0')
+            )`,
             periodStart,
             periodEnd,
             amount: sub.price,
             currency: sub.currency,
             status: 'issued',
-          });
-          created += 1;
-        } catch {
+          })
+          .onConflictDoNothing({ target: [subscriptionInvoices.subscriptionId, subscriptionInvoices.periodStart] })
+          .returning({ id: subscriptionInvoices.id });
+        if (inserted.length === 0) {
           skipped += 1; // already invoiced for this period
+          continue;
         }
+        created += 1;
       }
-      return { created, skipped, periodStart, periodEnd };
+      return { created, skipped: skipped, periodStart, periodEnd };
     });
 
     await this.audit.record({

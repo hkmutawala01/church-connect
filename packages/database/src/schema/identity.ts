@@ -90,6 +90,12 @@ export const sessions = pgTable(
      * its session — which is then revoked entirely (token theft response).
      */
     prevRefreshTokenHash: text('prev_refresh_token_hash'),
+    /**
+     * Audit round 5, R1: MFA completion is recorded ON THE SESSION when the
+     * TOTP code is verified. Refresh and tenant-select copy this value —
+     * enrolment alone never grants it in a token.
+     */
+    mfaVerifiedAt: timestamp('mfa_verified_at', { withTimezone: true }),
     tenantId: uuid('tenant_id').references(() => tenants.id, { onDelete: 'set null' }),
     userAgent: text('user_agent'),
     ip: text('ip'),

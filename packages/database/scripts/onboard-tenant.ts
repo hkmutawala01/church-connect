@@ -1,30 +1,25 @@
-#!/usr/bin/env node
 /**
- * Onboard a new church tenant — the same steps the platform's onboarding
- * wizard performs (registry entry, role templates cloned from the template
- * tenant, owner account + membership, first branch).
+ * Onboard a new church tenant — production-safe (audit round 5, R2).
  *
- * Usage:
- *   node onboard-tenant.mjs <name> <slug> <owner-email> <owner-first> <owner-last>
- * Prints the new tenant id on stdout.
+ *   npx tsx scripts/onboard-tenant.ts <name> <slug> <owner-email> <owner-first> <owner-last>
+ *
+ * Prints the new tenant id on stdout (and a ONE-TIME owner password on
+ * stderr when OWNER_PASSWORD is not provided).
+ *
+ * Round 5, R2: roles now come from the shared role-template sync (same
+ * code path as every migrate) — NOT from cloning a demo church, so
+ * onboarding no longer depends on the development seed. The owner is a
+ * real user (is_demo = false) hashed with the SAME argon2id parameters as
+ * the API (the old script used the weaker scrypt format).
  */
 import { Pool } from 'pg';
-import { randomBytes, scrypt } from 'node:crypto';
-import { promisify } from 'node:util';
-
-const scryptAsync = promisify(scrypt);
-
-async function hashPassword(password) {
-  // Must match @church-connect/auth exactly: scrypt$N$r$p$saltB64$hashB64
-  const N = 16384, r = 8, p = 1, KEY_LEN = 64, SALT_LEN = 32;
-  const salt = randomBytes(SALT_LEN);
-  const key = await scryptAsync(password, salt, KEY_LEN, { N, r, p, maxmem: 64 * 1024 * 1024 });
-  return `scrypt$${N}$${r}$${p}$${salt.toString('base64')}$${key.toString('base64')}`;
-}
+import { randomBytes } from 'node:crypto';
+import { hashPassword } from '@church-connect/auth';
+import { syncRolesAndPermissions } from '../src/role-sync';
 
 const DB_OWNER_URL =
   process.env.DATABASE_OWNER_URL ?? 'postgres://postgres:postgres@127.0.0.1:5160/church_connect';
-const TEMPLATE_SLUG = process.env.TEMPLATE_TENANT_SLUG ?? 'hkm-ministries';
+
 // Audit round 3, H7: NO default password. Without OWNER_PASSWORD a strong
 // one-time password is generated, printed ONCE and must be changed at first
 // sign-in — a new church owner never starts on a password everyone knows.
@@ -36,7 +31,7 @@ const PASSWORD_WAS_GENERATED = !process.env.OWNER_PASSWORD;
 async function main() {
   const [name, slug, ownerEmail, ownerFirst, ownerLast] = process.argv.slice(2);
   if (!name || !slug || !ownerEmail || !ownerFirst || !ownerLast) {
-    console.error('Usage: onboard-tenant.mjs <name> <slug> <ownerEmail> <ownerFirst> <ownerLast>');
+    console.error('Usage: onboard-tenant.ts <name> <slug> <ownerEmail> <ownerFirst> <ownerLast>');
     process.exit(1);
   }
 
@@ -47,10 +42,10 @@ async function main() {
     // logged decision (ONBOARD_OVERWRITE=<slug>), not a default.
     const existingTenant = await pool.query('SELECT id, name FROM tenants WHERE slug = $1', [slug]);
     const existingUser = await pool.query('SELECT id, email FROM users WHERE email = $1', [ownerEmail]);
-    if (existingTenant.rowCount > 0 || existingUser.rowCount > 0) {
+    if ((existingTenant.rowCount ?? 0) > 0 || (existingUser.rowCount ?? 0) > 0) {
       if (process.env.ONBOARD_OVERWRITE !== slug) {
         console.error(
-          existingTenant.rowCount > 0
+          (existingTenant.rowCount ?? 0) > 0
             ? `A church with slug "${slug}" already exists (id ${existingTenant.rows[0].id}).`
             : `A user with email "${ownerEmail}" already exists (id ${existingUser.rows[0].id}).`,
         );
@@ -70,37 +65,16 @@ async function main() {
     );
     const tenantId = tenant.rows[0].id;
 
-    // 2. Role templates cloned from the template tenant.
-    const template = await pool.query('SELECT id FROM tenants WHERE slug = $1', [TEMPLATE_SLUG]);
-    if (template.rowCount === 0) throw new Error(`Template tenant ${TEMPLATE_SLUG} not found.`);
-    const templateTenantId = template.rows[0].id;
+    // 2. System roles from the shared role-template sync (audit round 5,
+    //    R2) — no dependency on a demo/template tenant. The sync covers the
+    //    new tenant (and is idempotent for every other one).
+    await syncRolesAndPermissions(pool);
 
-    const roles = await pool.query(
-      'SELECT id, key, name, description FROM roles WHERE tenant_id = $1 AND is_system = true',
-      [templateTenantId],
-    );
-    for (const role of roles.rows) {
-      const created = await pool.query(
-        'INSERT INTO roles (tenant_id, key, name, description, is_system) VALUES ($1, $2, $3, $4, true) RETURNING id',
-        [tenantId, role.key, role.name, role.description],
-      );
-      const perms = await pool.query(
-        'SELECT rp.permission_id FROM role_permissions rp WHERE rp.role_id = $1',
-        [role.id],
-      );
-      for (const perm of perms.rows) {
-        await pool.query(
-          'INSERT INTO role_permissions (role_id, permission_id, tenant_id) VALUES ($1, $2, $3)',
-          [created.rows[0].id, perm.permission_id, tenantId],
-        );
-      }
-    }
-
-    // 3. Owner account + membership.
+    // 3. Owner account + membership — a REAL user, not a demo one.
     const passwordHash = await hashPassword(PASSWORD);
     const user = await pool.query(
       `INSERT INTO users (email, password_hash, status, is_platform_user, is_demo, email_verified_at)
-       VALUES ($1, $2, 'active', false, true, now()) RETURNING id`,
+       VALUES ($1, $2, 'active', false, false, now()) RETURNING id`,
       [ownerEmail, passwordHash],
     );
     await pool.query('INSERT INTO user_profiles (user_id, first_name, last_name) VALUES ($1, $2, $3)', [
@@ -108,18 +82,19 @@ async function main() {
       ownerFirst,
       ownerLast,
     ]);
-    const ownerRole = await pool.query(
-      'SELECT id FROM roles WHERE tenant_id = $1 AND key = $2',
-      [tenantId, 'church_owner'],
-    );
+    const ownerRole = await pool.query('SELECT id FROM roles WHERE tenant_id = $1 AND key = $2', [
+      tenantId,
+      'church_owner',
+    ]);
     await pool.query(
       'INSERT INTO tenant_memberships (user_id, tenant_id, status, is_owner) VALUES ($1, $2, $3, true)',
       [user.rows[0].id, tenantId, 'active'],
     );
-    await pool.query(
-      'INSERT INTO user_roles (user_id, role_id, tenant_id) VALUES ($1, $2, $3)',
-      [user.rows[0].id, ownerRole.rows[0].id, tenantId],
-    );
+    await pool.query('INSERT INTO user_roles (user_id, role_id, tenant_id) VALUES ($1, $2, $3)', [
+      user.rows[0].id,
+      ownerRole.rows[0].id,
+      tenantId,
+    ]);
 
     // 4. First branch placeholder (configurable by the church afterwards).
     await pool.query(

@@ -3,6 +3,13 @@
 #
 #   docker compose -f infrastructure/compose.yaml up --build
 #
+# Audit round 5, R3: the stack now runs the way production runs —
+#   - migrations connect as a non-superuser owner role (church_owner),
+#     the API connects as church_app under row-level security;
+#   - secrets are full-length from the start (the migrate step validates
+#     them and previously stopped on a too-short JWT_SECRET);
+#   - a one-shot db-init step creates the owner role before migrate runs.
+# The passwords below are LOCAL placeholders — never reuse them anywhere.
 services:
   db:
     image: postgres:17-alpine
@@ -20,6 +27,29 @@ services:
       timeout: 3s
       retries: 20
 
+  # One-shot: create the non-superuser owner role that migrate connects as.
+  # (The migrate step deliberately refuses the postgres superuser.)
+  db-init:
+    image: postgres:17-alpine
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: postgres
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        psql -h db -U postgres -d church_connect -v ON_ERROR_STOP=1 <<'SQL'
+        DO $$ BEGIN
+          IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'church_owner') THEN
+            CREATE ROLE church_owner LOGIN PASSWORD 'local-owner-compose-only' CREATEROLE;
+          ELSE
+            ALTER ROLE church_owner LOGIN PASSWORD 'local-owner-compose-only' CREATEROLE;
+          END IF;
+        END $$;
+        ALTER DATABASE church_connect OWNER TO church_owner;
+        SQL
+
   # C7 (audit round 4): migrate BEFORE the API starts.
   migrate:
     build:
@@ -27,23 +57,27 @@ services:
       dockerfile: infrastructure/docker/Dockerfile.api
     command: ["node", "packages/database/dist-scripts/scripts/migrate.js"]
     environment:
-      DATABASE_URL: postgres://postgres:postgres@db:5432/church_connect
-      DATABASE_OWNER_URL: postgres://postgres:postgres@db:5432/church_connect
+      DATABASE_URL: postgres://church_app:local-app-compose-only@db:5432/church_connect
+      DATABASE_OWNER_URL: postgres://church_owner:local-owner-compose-only@db:5432/church_connect
       NODE_ENV: production
-      JWT_SECRET: local-compose-not-a-real-secret
-      ENCRYPTION_KEY: local-compose-not-a-real-key
+      JWT_SECRET: local-compose-secret-not-for-production-0000
+      ENCRYPTION_KEY: local-compose-enc-key-0123456789abcdef
     depends_on:
       db:
         condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+
   api:
     build:
       context: ..
       dockerfile: infrastructure/docker/Dockerfile.api
     environment:
-      DATABASE_URL: postgres://postgres:postgres@db:5432/church_connect
-      DATABASE_OWNER_URL: postgres://postgres:postgres@db:5432/church_connect
+      DATABASE_URL: postgres://church_app:local-app-compose-only@db:5432/church_connect
       API_PORT: "4000"
-      JWT_SECRET: change-me-in-production
+      JWT_SECRET: local-compose-secret-not-for-production-0000
+      ENCRYPTION_KEY: local-compose-enc-key-0123456789abcdef
+      NODE_ENV: production
       DEMO_MODE: "false"
     ports:
       - "4000:4000"

@@ -165,21 +165,36 @@ export class ChildrenService {
     const pickupCode = generatePickupCode();
     const id = randomUUID();
     const expiresAt = new Date(Date.now() + PICKUP_CODE_TTL_HOURS * 60 * 60 * 1000);
-    const created = await runAsTenant(this.db, tenantId, async (tx) => {
-      const [row] = await tx
-        .insert(childCheckins)
-        .values({
-          id,
-          tenantId,
-          childId: input.childId,
-          classroomId: input.classroomId,
-          checkinDate: new Date().toISOString().slice(0, 10),
-          pickupCodeHash: hashPickupCode(id, pickupCode),
-          pickupCodeExpiresAt: expiresAt,
-        })
-        .returning();
-      return row;
-    }, userId);
+    let created;
+    try {
+      created = await runAsTenant(this.db, tenantId, async (tx) => {
+        const [row] = await tx
+          .insert(childCheckins)
+          .values({
+            id,
+            tenantId,
+            childId: input.childId,
+            classroomId: input.classroomId,
+            checkinDate: new Date().toISOString().slice(0, 10),
+            pickupCodeHash: hashPickupCode(id, pickupCode),
+            pickupCodeExpiresAt: expiresAt,
+          })
+          .returning();
+        return row;
+      }, userId);
+    } catch (err) {
+      // M13 (audit round 5): the partial unique index child_checkins_active_uq
+      // makes a duplicate check-in impossible even under a race — two desks
+      // (or a double-tap) can no longer mint two pickup codes.
+      // drizzle wraps driver errors — the pg code may be on the cause.
+      const pgCode =
+        (err as { code?: string }).code ??
+        (err as { cause?: { code?: string } }).cause?.code;
+      if (pgCode === '23505') {
+        throw new ConflictException('This child is already checked in today.');
+      }
+      throw err;
+    }
 
     await this.audit.record({
       action: 'children.checkin',
@@ -302,14 +317,21 @@ export class ChildrenService {
       throw new ForbiddenException('The pickup code has expired. Use the children:override emergency flow.');
     }
 
-    // Wrong code: count the attempt in its OWN committed transaction, with a
-    // SQL increment so concurrent wrong attempts can never lose a count.
-    await runAsTenant(this.db, tenantId, async (tx) => {
-      await tx
+    // Wrong code: count the attempt in its OWN committed transaction. The
+    // increment is bounded by the MAX in the WHERE clause, so however many
+    // wrong codes race in concurrently the counter can never exceed the
+    // ceiling (M13, audit round 5).
+    const incremented = await runAsTenant(this.db, tenantId, async (tx) => {
+      const rows = await tx
         .update(childCheckins)
         .set({ pickupCodeAttempts: sql`${childCheckins.pickupCodeAttempts} + 1` })
-        .where(eq(childCheckins.id, checkinId));
-    });
+        .where(and(eq(childCheckins.id, checkinId), sql`${childCheckins.pickupCodeAttempts} < ${PICKUP_CODE_MAX_ATTEMPTS}`))
+        .returning({ id: childCheckins.id });
+      return rows.length;
+    }, userId);
+    if (incremented === 0) {
+      throw new ForbiddenException('Too many wrong pickup codes — this check-in is locked. Use the children:override emergency flow.');
+    }
     throw new ForbiddenException('Wrong pickup code.');
   }
 

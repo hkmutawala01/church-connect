@@ -5,6 +5,7 @@ import { uuidSchema } from '@church-connect/validation';
 import { CurrentContext, RequirePermissions } from '../../common/auth.decorators';
 import type { TenantRequestContext } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
+import { AuditService } from '../../common/audit.service';
 import { CareService } from './care.service';
 import { ChildrenService } from './children.service';
 
@@ -124,7 +125,10 @@ const incidentCreateSchema = z.object({
 @ApiTags('prayer')
 @Controller('prayer')
 export class PrayerController {
-  constructor(private readonly careService: CareService) {}
+  constructor(
+    private readonly careService: CareService,
+    private readonly audit: AuditService,
+  ) {}
 
   @Get()
   @RequirePermissions('prayer:read')
@@ -155,7 +159,10 @@ export class PrayerController {
 @ApiTags('pastoral')
 @Controller('pastoral')
 export class PastoralController {
-  constructor(private readonly careService: CareService) {}
+  constructor(
+    private readonly careService: CareService,
+    private readonly audit: AuditService,
+  ) {}
 
   @Get('cases')
   @RequirePermissions('pastoral:read')
@@ -175,7 +182,17 @@ export class PastoralController {
     @CurrentContext() ctx: TenantRequestContext,
     @Body(new ZodValidationPipe(caseCreateSchema)) body: Record<string, unknown>,
   ) {
-    return this.careService.createCase(ctx.tenantId!, ctx.userId, body as never);
+    const created = await this.careService.createCase(ctx.tenantId!, ctx.userId, body as never);
+    // H8 (audit round 5): care edits are audit-logged.
+    await this.audit.record({
+      action: 'care.case_created',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'pastoral_case',
+      resourceId: created.id,
+      metadata: { category: created.category, title: created.title, status: created.status },
+    });
+    return created;
   }
 
   @Patch('cases/:id')
@@ -185,7 +202,17 @@ export class PastoralController {
     @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(caseUpdateSchema)) body: { status?: string; assignedPastorMemberId?: string },
   ) {
-    return this.careService.updateCase(ctx.tenantId!, ctx.userId, id, body);
+    const updated = await this.careService.updateCase(ctx.tenantId!, ctx.userId, id, body);
+    // H8 (audit round 5): care edits are audit-logged.
+    await this.audit.record({
+      action: 'care.case_updated',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'pastoral_case',
+      resourceId: id,
+      metadata: { status: updated.status, assignedPastorMemberId: updated.assignedPastorMemberId ?? null },
+    });
+    return updated;
   }
 
   /** Confidential note — encrypted at rest, readable only via case detail. */
