@@ -23,6 +23,10 @@ const envSchema = z.object({
   API_PORT: z.coerce.number().int().positive().default(4000),
   JWT_SECRET: z.string().min(32),
   ENCRYPTION_KEY: z.string().min(16).optional(),
+  /** M10 (audit 1): rotated content-encryption key. When set, new
+   * confidential payloads are sealed with it (v2, scrypt-derived) while
+   * legacy data stays readable with ENCRYPTION_KEY. */
+  ENCRYPTION_KEY_V2: z.string().min(16).optional(),
   DEMO_MODE: booleanish,
   STORAGE_DIR: z.string().min(1).default('./.data/storage'),
   /** N4 (re-audit): SMTP connection string. When set, verification, reset

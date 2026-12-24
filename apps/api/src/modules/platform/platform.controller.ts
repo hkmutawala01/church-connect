@@ -65,14 +65,26 @@ export class PlatformController {
     return this.platformService.changePlan(id, body.planCode, user.id, user.email);
   }
 
-  /** Full data export for the tenant (portability / offboarding). Audit-logged. */
+  /**
+   * Full data export for the tenant (portability / offboarding) — C3:
+   * dual-control. Without ?ownerCode the call EMAILS the church owner a
+   * one-time authorisation code; with the code, the COMPLETE export is
+   * returned. Platform staff alone can no longer pull church data.
+   */
   @Get('tenants/:id/export')
   @RequirePermissions('platform:tenants:write')
-  async exportTenant(@CurrentUser() user: AuthenticatedUser, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
-    return this.platformService.exportTenantData(id, user.id, user.email);
+  async exportTenant(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+    @Query('ownerCode') ownerCode?: string,
+  ) {
+    return this.platformService.exportTenantData(id, user.id, user.email, ownerCode);
   }
 
-  /** Irreversible offboarding: deletes the tenant and all its data. */
+  /**
+   * Offboarding (C3): SOFT delete — access is cut immediately, data is
+   * retained for 30 days, the hard purge runs after the window.
+   */
   @Post('tenants/:id/offboard')
   @RequirePermissions('platform:tenants:write')
   async offboard(

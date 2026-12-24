@@ -4,6 +4,7 @@ import { PaymentsController } from './payments.controller';
 import { GivingService } from './giving.service';
 import { AccountingService } from './accounting.service';
 import { MpesaService } from './mpesa.service';
+import { MpesaSettingsService } from './mpesa-settings.service';
 import { DARAJA_CLIENT_OVERRIDE } from './daraja.client';
 
 /**
@@ -18,6 +19,7 @@ import { DARAJA_CLIENT_OVERRIDE } from './daraja.client';
     GivingService,
     AccountingService,
     MpesaService,
+    MpesaSettingsService,
     { provide: DARAJA_CLIENT_OVERRIDE, useValue: null },
   ],
   exports: [GivingService, MpesaService],

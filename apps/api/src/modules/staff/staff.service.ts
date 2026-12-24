@@ -28,6 +28,7 @@ import {
   userRoles,
   users,
   tenants,
+  dataSubjectRequests,
 } from '@church-connect/database';
 import { permissions as permKeys, rolePermissions as rolePermJoin, roles as rolesTable } from '@church-connect/database';
 import { DB } from '../../common/tokens';
@@ -632,4 +633,63 @@ export class StaffService {
         .orderBy(roles.name),
     );
   }
+  // ── H9 (audit 1): data-subject request processing ──────────────────────
+
+  /** Staff view of every data-subject request in this church (Kenya DPA). */
+  async listDataSubjectRequests(tenantId: string, userId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const rows = await tx
+        .select({
+          id: dataSubjectRequests.id,
+          requestType: dataSubjectRequests.requestType,
+          status: dataSubjectRequests.status,
+          note: dataSubjectRequests.note,
+          createdAt: dataSubjectRequests.createdAt,
+          resolvedAt: dataSubjectRequests.resolvedAt,
+          memberName: sql<string | null>`(
+            SELECT m.first_name || ' ' || m.last_name FROM members m
+             WHERE m.user_id = ${dataSubjectRequests.userId} AND m.tenant_id = ${tenantId} LIMIT 1
+          )`,
+        })
+        .from(dataSubjectRequests)
+        .where(eq(dataSubjectRequests.tenantId, tenantId))
+        .orderBy(desc(dataSubjectRequests.createdAt))
+        .limit(200);
+      return { items: rows };
+    }, userId);
+  }
+
+  /**
+   * H9: resolve a request (completed / rejected / back to in_progress).
+   * The member sees the new status through their own /me/data-requests.
+   */
+  async resolveDataSubjectRequest(
+    tenantId: string,
+    userId: string,
+    requestId: string,
+    decision: { status: 'in_progress' | 'completed' | 'rejected'; note?: string },
+  ) {
+    const updated = await runAsTenant(this.db, tenantId, async (tx) => {
+      const [row] = await tx
+        .update(dataSubjectRequests)
+        .set({
+          status: decision.status,
+          resolvedAt: decision.status === 'completed' || decision.status === 'rejected' ? new Date() : null,
+        })
+        .where(and(eq(dataSubjectRequests.id, requestId), eq(dataSubjectRequests.tenantId, tenantId)))
+        .returning();
+      return row ?? null;
+    }, userId);
+    if (!updated) throw new NotFoundException('Data-subject request not found.');
+    await this.audit.record({
+      action: 'compliance.data_subject_request_resolved',
+      tenantId,
+      actorId: userId,
+      resourceType: 'data_subject_request',
+      resourceId: requestId,
+      metadata: { status: decision.status, note: decision.note ?? null },
+    });
+    return updated;
+  }
+
 }

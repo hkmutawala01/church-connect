@@ -169,3 +169,91 @@ export async function reverseDonationLedger(
 }
 
 export { CHANNEL_ACCOUNT };
+
+/**
+ * H14/H15 (audit 1): post a simple balanced two-line entry (an expense
+ * payment or a welfare disbursement). Same discipline as giving:
+ * draft → lines → post, so the ledger immutability trigger verifies the
+ * balance at commit and posted entries can never be edited.
+ */
+export async function accountByCode(
+  tx: DbOrTx,
+  tenantId: string,
+  code: string,
+): Promise<{ id: string; name: string } | null> {
+  const [row] = await tx
+    .select({ id: accounts.id, name: accounts.name })
+    .from(accounts)
+    .where(and(eq(accounts.tenantId, tenantId), eq(accounts.code, code)))
+    .limit(1);
+  return row ?? null;
+}
+
+/** First active account of a type (e.g. the welfare expense account). */
+export async function firstAccountOfType(
+  tx: DbOrTx,
+  tenantId: string,
+  type: string,
+  preferredCode?: string,
+): Promise<{ id: string; name: string } | null> {
+  if (preferredCode) {
+    const preferred = await accountByCode(tx, tenantId, preferredCode);
+    if (preferred) return preferred;
+  }
+  const [row] = await tx
+    .select({ id: accounts.id, name: accounts.name })
+    .from(accounts)
+    .where(and(eq(accounts.tenantId, tenantId), eq(accounts.type, type), eq(accounts.isActive, true)))
+    .orderBy(accounts.code)
+    .limit(1);
+  return row ?? null;
+}
+
+export async function postSimpleEntry(
+  tx: DbOrTx,
+  input: {
+    tenantId: string;
+    reference: string;
+    description: string;
+    entryDate: string;
+    debitAccountId: string;
+    creditAccountId: string;
+    amount: string;
+    debitMemo?: string;
+    creditMemo?: string;
+  },
+): Promise<{ journalEntryId: string }> {
+  const [entry] = await tx
+    .insert(journalEntries)
+    .values({
+      tenantId: input.tenantId,
+      entryDate: input.entryDate,
+      reference: input.reference,
+      description: input.description,
+      status: 'draft',
+    })
+    .returning();
+  await tx.insert(journalLines).values([
+    {
+      tenantId: input.tenantId,
+      entryId: entry.id,
+      accountId: input.debitAccountId,
+      debit: input.amount,
+      credit: '0.00',
+      memo: input.debitMemo,
+    },
+    {
+      tenantId: input.tenantId,
+      entryId: entry.id,
+      accountId: input.creditAccountId,
+      debit: '0.00',
+      credit: input.amount,
+      memo: input.creditMemo,
+    },
+  ]);
+  await tx
+    .update(journalEntries)
+    .set({ status: 'posted', postedAt: new Date() })
+    .where(eq(journalEntries.id, entry.id));
+  return { journalEntryId: entry.id };
+}

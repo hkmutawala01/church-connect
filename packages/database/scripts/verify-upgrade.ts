@@ -92,9 +92,24 @@ async function main() {
     if ((triggers.rowCount ?? 0) < 2) throw new Error('ledger immutability triggers missing (0013 skipped)');
     const fn = await after.query(`SELECT 1 FROM pg_proc WHERE proname = 'lookup_invitation_by_token'`);
     if ((fn.rowCount ?? 0) === 0) throw new Error('invitation lookup function missing (0014 skipped)');
+    // Re-audit of the former audits: migration 0012 (per-tenant M-Pesa
+    // credentials, gap-safe numbering counters, offboarding retention).
+    const c3cols = await after.query(`
+      SELECT column_name FROM information_schema.columns
+       WHERE table_name = 'tenants' AND column_name IN ('offboarded_at', 'purge_not_before')
+    `);
+    if ((c3cols.rowCount ?? 0) < 2) throw new Error('tenants offboarding columns missing (0012 skipped)');
+    const c6table = await after.query(`SELECT 1 FROM information_schema.tables WHERE table_name = 'tenant_mpesa_settings'`);
+    if ((c6table.rowCount ?? 0) === 0) throw new Error('tenant_mpesa_settings missing (0012 skipped)');
+    const counters = await after.query(`SELECT 1 FROM information_schema.tables WHERE table_name = 'tenant_membership_counters'`);
+    if ((counters.rowCount ?? 0) === 0) throw new Error('tenant_membership_counters missing (0012 skipped)');
+    const mpesaRls = await after.query(`
+      SELECT 1 FROM pg_tables WHERE tablename = 'tenant_mpesa_settings' AND rowsecurity
+    `);
+    if ((mpesaRls.rowCount ?? 0) === 0) throw new Error('tenant_mpesa_settings RLS missing (policy 0018 skipped)');
     await after.end();
 
-    console.log('✓ N2: upgrading a previous-release database applies 0009/0010 and policies 0013/0014');
+    console.log('✓ N2: upgrading a previous-release database applies 0009/0010/0012 and policies 0013/0014/0018');
   } finally {
     await admin.query(`DROP DATABASE IF EXISTS ${dbName}`).catch(() => undefined);
     await admin.end();

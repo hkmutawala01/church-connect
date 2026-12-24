@@ -1,5 +1,6 @@
-import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, asc, desc, eq, sql } from 'drizzle-orm';
+import { BadRequestException, Inject, Injectable, UnauthorizedException, NotFoundException } from '@nestjs/common';
+import { and, isNull,
+ asc, desc, eq, sql } from 'drizzle-orm';
 import {
   type Db,
   auditLogs,
@@ -17,8 +18,13 @@ import {
   tenantSettings,
   tenantSubscriptions,
   tenants,
+  authActionTokens,
+  tenantMemberships,
+  users,
 } from '@church-connect/database';
 import { DB } from '../../common/tokens';
+import { generateOpaqueToken, hashToken } from '@church-connect/auth';
+import { MailService } from '../../common/mail.service';
 import { AuditService } from '../../common/audit.service';
 
 /**
@@ -31,6 +37,7 @@ export class PlatformService {
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly audit: AuditService,
+    private readonly mail: MailService,
   ) {}
 
   async overview() {
@@ -463,7 +470,95 @@ export class PlatformService {
    * Runs in the tenant's own context to read tenant-owned rows; every export
    * is audit-logged. This is the tenant's data handed back to the tenant.
    */
-  async exportTenantData(tenantId: string, actorId: string, actorEmail: string) {
+  /**
+   * C3 (audit 1): a COMPLETE, owner-authorised data export.
+   *
+   * Two-step, dual-control: the first call mints a one-time authorisation
+   * code and EMAILS it to the church's owner — the export is only returned
+   * when that code comes back (the owner shares it with platform staff
+   * through their own channel). No code, no church data — platform staff
+   * alone can no longer pull member/donor rows.
+   *
+   * The payload itself exports EVERY tenant table (introspected — members,
+   * pastoral, welfare, children, giving, ledger, receipts, attendance …),
+   * not just counts.
+   */
+  async requestTenantExport(tenantId: string, actorId: string, actorEmail: string) {
+    const [owner] = await runAsTenant(this.db, tenantId, async (tx) =>
+      tx
+        .select({ userId: tenantMemberships.userId })
+        .from(tenantMemberships)
+        .where(and(eq(tenantMemberships.tenantId, tenantId), eq(tenantMemberships.isOwner, true)))
+        .limit(1),
+    );
+    if (!owner) throw new BadRequestException('This church has no owner to authorise the export.');
+    const token = generateOpaqueToken(24);
+    const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
+    await runAsTenant(this.db, tenantId, async (tx) => {
+      await tx.insert(authActionTokens).values({
+        userId: owner.userId,
+        purpose: 'tenant_export',
+        tokenHash: hashToken(token),
+        expiresAt,
+      });
+    });
+    await this.mail.send({
+      to: (await runAsTenant(this.db, tenantId, async (tx) => {
+        const [u] = await tx
+          .select({ email: users.email })
+          .from(users)
+          .where(eq(users.id, owner.userId))
+          .limit(1);
+        return u?.email ?? '';
+      })),
+      subject: 'Authorise your church data export',
+      text:
+        `A full data export of your church was requested through Church Connect support.\n\n` +
+        `Share this one-time code with the operator you are speaking with — it works for 30 minutes:\n\n${token}\n\n` +
+        `If you did not expect this, ignore this email; nothing is shared without the code.`,
+      html: `<p>A full data export of your church was requested through Church Connect support.</p>` +
+        `<p>Share this one-time code with the operator you are speaking with — it works for 30 minutes:</p>` +
+        `<p><strong>${token}</strong></p><p>If you did not expect this, ignore this email; nothing is shared without the code.</p>`,
+    });
+    await this.audit.record({
+      action: 'tenant.export_authorisation_requested',
+      tenantId,
+      actorId,
+      actorEmail,
+      resourceType: 'tenant',
+      resourceId: tenantId,
+      metadata: { expiresAt: expiresAt.toISOString() },
+    });
+    return { status: 'awaiting_owner_authorisation' as const, expiresAt: expiresAt.toISOString() };
+  }
+
+  /** C3: redeem the owner's one-time code and return the COMPLETE export. */
+  async exportTenantData(tenantId: string, actorId: string, actorEmail: string, ownerCode?: string) {
+    if (!ownerCode) {
+      return this.requestTenantExport(tenantId, actorId, actorEmail);
+    }
+    // Single-use redemption of the owner's code.
+    const tokenRow = await runAsTenant(this.db, tenantId, async (tx) => {
+      const [row] = await tx
+        .update(authActionTokens)
+        .set({ usedAt: new Date() })
+        .where(
+          and(
+            eq(authActionTokens.tokenHash, hashToken(ownerCode)),
+            eq(authActionTokens.purpose, 'tenant_export'),
+            isNull(authActionTokens.usedAt),
+            sql`${authActionTokens.expiresAt} > now()`,
+          ),
+        )
+        .returning({ userId: authActionTokens.userId });
+      return row ?? null;
+    });
+    if (!tokenRow) {
+      throw new UnauthorizedException(
+        'The owner authorisation code is invalid, expired or already used. Request a new export.',
+      );
+    }
+
     const registry = await runAsPlatform(this.db, async (tx) => {
       const tenant = await this.getTenantOrThrow(tx, tenantId);
       const [branding] = await tx.select().from(tenantBranding).where(eq(tenantBranding.tenantId, tenantId)).limit(1);
@@ -477,20 +572,26 @@ export class PlatformService {
       return { tenant, branding: branding ?? null, settings: settings ?? null, domains: domainRows, subscription: planRows[0] ?? null };
     });
 
-    const data = await runAsTenant(this.db, tenantId, async (tx) => {
-      const memberRows = await tx.select().from(members);
-      const branchRows = await tx.select().from(branches);
-      const serviceRows = await tx.select().from(services);
-      const fundRows = await tx.select().from(funds);
-      // Financial exports are amount-level only; no donor linking beyond member ids.
-      const donationRows = await tx.select().from(donations);
-      return {
-        members: memberRows.length,
-        branches: branchRows.length,
-        services: serviceRows.length,
-        funds: fundRows,
-        donations: donationRows.map((d) => ({ id: d.id, fundId: d.fundId, memberId: d.memberId, amount: d.amount, currency: d.currency, channel: d.channel, donationDate: d.donationDate, status: d.status })),
-      };
+    // C3: the export contains EVERY tenant table's real records —
+    // introspected so new tables are included automatically. Confidential
+    // content columns (pastoral/safeguarding notes) are stored
+    // ENCRYPTED; they are exported as stored (ciphertext) so the export is
+    // safe at rest and the owner's key can open it.
+    const tables = await runAsTenant(this.db, tenantId, async (tx) => {
+      const list = await tx.execute<{ table_name: string }>(sql`
+        SELECT table_name FROM information_schema.tables
+         WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
+           AND table_name IN (
+             SELECT DISTINCT table_name FROM information_schema.columns
+              WHERE table_schema = 'public' AND column_name = 'tenant_id'
+           )
+         ORDER BY table_name`);
+      const result: Record<string, unknown[]> = {};
+      for (const row of list.rows as unknown as { table_name: string }[]) {
+        const data = await tx.execute(sql`SELECT * FROM ${sql.identifier(row.table_name)} WHERE tenant_id = ${tenantId}`);
+        result[row.table_name] = data.rows as unknown[];
+      }
+      return result;
     });
 
     await this.audit.record({
@@ -503,12 +604,15 @@ export class PlatformService {
       metadata: { scope: 'full data export (offboarding/portability)' },
     });
 
+    const counts = Object.fromEntries(
+      Object.entries(tables).map(([name, rows]) => [name, rows.length]),
+    );
     return {
       exportedAt: new Date().toISOString(),
-      format: 'church-connect/tenant-export/1',
+      format: 'church-connect/tenant-export/2',
       registry,
-      counts: { members: data.members, branches: data.branches, services: data.services, donations: data.donations.length },
-      ...data,
+      counts,
+      tables,
     };
   }
 
@@ -531,10 +635,20 @@ export class PlatformService {
       resourceId: tenantId,
       metadata: { name: tenant.name, slug: tenant.slug, confirmed: true },
     });
+    // C3 (audit 1): offboarding SOFT-DELETES. The tenant and all data stay
+    // for a 30-day retention window (access is cut immediately — the scope
+    // guard rejects non-active tenants); the hard purge after the window is
+    // a separate, audited step (see the daily automation's purge rule).
+    // The old immediate cascade is what made offboarding FAIL for churches
+    // with ledger entries and left no undo window at all.
+    const purgeNotBefore = new Date(Date.now() + 30 * 24 * 3600 * 1000);
     await runAsPlatform(this.db, async (tx) => {
-      await tx.delete(tenants).where(eq(tenants.id, tenantId));
+      await tx
+        .update(tenants)
+        .set({ status: 'offboarded', offboardedAt: new Date(), purgeNotBefore, updatedAt: new Date() })
+        .where(eq(tenants.id, tenantId));
     });
-    return { ok: true, offboarded: tenant.slug };
+    return { ok: true, offboarded: tenant.slug, purgeNotBefore: purgeNotBefore.toISOString() };
   }
 
   /** Platform-wide audit feed (append-only). */

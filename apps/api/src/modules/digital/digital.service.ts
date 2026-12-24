@@ -1,4 +1,4 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import {
   type Db,
@@ -237,6 +237,13 @@ export class DigitalService {
     userId: string,
     input: { title: string; body: string; channel?: string },
   ) {
+    // H20 (audit 1): SMS has no provider integration — refuse at creation
+    // instead of accepting a campaign that can never be delivered.
+    if (input.channel === 'sms') {
+      throw new BadRequestException(
+        'SMS delivery is not configured on this deployment. Use in-app or email campaigns.',
+      );
+    }
     const campaign = await runAsTenant(this.db, tenantId, async (tx) => {
       const [created] = await tx
         .insert(messageCampaigns)

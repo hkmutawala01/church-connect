@@ -1,6 +1,6 @@
 import { Inject, type CanActivate, type ExecutionContext, ForbiddenException, Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull , isNotNull } from 'drizzle-orm';
 import {
   type Db,
   permissions as permissionsTable,
@@ -96,7 +96,22 @@ export class ScopeGuard implements CanActivate {
     }
 
     const permissions = await this.loadTenantPermissions(user.id, tenantId);
-    request.requestContext = { userId: user.id, tenantId, permissions };
+    // H5 (audit 1): a role granted on a BRANCH (user_roles.branch_id)
+    // scopes the actor to that branch. The guard surfaces it; the branch-
+    // aware listings below enforce it.
+    const [branchScope] = await runWithContext(this.db, { userId: user.id, tenantId }, async (tx) =>
+      tx
+        .select({ branchId: userRoles.branchId })
+        .from(userRoles)
+        .where(and(eq(userRoles.tenantId, tenantId), eq(userRoles.userId, user.id), isNotNull(userRoles.branchId)))
+        .limit(1),
+    );
+    request.requestContext = {
+      userId: user.id,
+      tenantId,
+      permissions,
+      ...(branchScope?.branchId ? { branchId: branchScope.branchId } : {}),
+    };
 
     // Audit round 4, N10: in production, accounts holding sensitive
     // permissions must have completed MFA before their tenant-scoped calls

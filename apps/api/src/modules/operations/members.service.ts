@@ -1,5 +1,5 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, asc, desc, eq, ilike, or, sql, count } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike, isNull, or, sql } from 'drizzle-orm';
 import {
   type Db,
   type DbOrTx,
@@ -11,6 +11,7 @@ import {
   ministryMembers,
   ministries,
   runAsTenant,
+  tenantMembershipCounters,
 } from '@church-connect/database';
 import { DB } from '../../common/tokens';
 import { pageBounds } from '@church-connect/validation';
@@ -37,6 +38,8 @@ export class MembersService {
     tenantId: string,
     userId: string,
     query: { q?: string; status?: string; branchId?: string; page: number; pageSize: number },
+    /** H5: the actor's own branch scope (from the signed-in role), when set. */
+    actorBranchId?: string,
   ) {
     return runAsTenant(this.db, tenantId, async (tx) => {
       const filters = [];
@@ -53,7 +56,14 @@ export class MembersService {
         );
       }
       if (query.status) filters.push(eq(members.status, query.status));
-      if (query.branchId) filters.push(eq(members.branchId, query.branchId));
+      // H5: a branch-scoped actor sees their own branch plus unassigned
+      // members — never the other branches. The explicit filter is clamped
+      // to the actor's scope (choosing another branch returns nothing).
+      if (actorBranchId) {
+        filters.push(or(eq(members.branchId, actorBranchId), isNull(members.branchId)));
+      } else if (query.branchId) {
+        filters.push(eq(members.branchId, query.branchId));
+      }
       const where = filters.length > 0 ? and(...filters) : undefined;
 
       const { limit, offset } = pageBounds(query);
@@ -193,24 +203,22 @@ export class MembersService {
 }
 
 /** Sequential, tenant-scoped membership numbers (CC-0001 style, race-safe). */
-export async function nextMembershipNumber(tx: DbOrTx, tenantId: string): Promise<string> {
-  const [row] = await tx
-    .select({ value: count() })
-    .from(members)
-    .where(eq(members.tenantId, tenantId));
-  const n = Number(row?.value ?? 0) + 1;
-  let candidate = `CC-${String(n).padStart(4, '0')}`;
-  // Guard against collisions with imported legacy numbers.
-  for (let i = 0; i < 50; i++) {
-    const existing = await tx
-      .select({ id: members.id })
-      .from(members)
-      .where(and(eq(members.tenantId, tenantId), eq(members.membershipNumber, candidate)))
-      .limit(1);
-    if (existing.length === 0) return candidate;
-    candidate = `CC-${String(n + i + 1).padStart(4, '0')}`;
-  }
-  return `CC-${Date.now()}`;
+export async function nextMembershipNumber(tx: Parameters<Parameters<typeof runAsTenant>[2]>[0], tenantId: string): Promise<string> {
+  // H19 (audit 1): numbers must never come from a COUNT of current rows —
+  // converting a visitor lowers the count and the next number is REUSED
+  // (a unique-violation loop that permanently breaks registration). The
+  // counter row is bumped ATOMICALLY (INSERT … ON CONFLICT UPDATE).
+  const { sql } = await import('drizzle-orm');
+  const [counter] = await tx
+    .insert(tenantMembershipCounters)
+    .values({ tenantId, lastMemberNumber: 1 })
+    .onConflictDoUpdate({
+      target: tenantMembershipCounters.tenantId,
+      set: { lastMemberNumber: sql`${tenantMembershipCounters.lastMemberNumber} + 1` },
+    })
+    .returning({ n: tenantMembershipCounters.lastMemberNumber });
+  const n = counter?.n ?? 1;
+  return `CC-${String(n).padStart(4, '0')}`;
 }
 
 export { sql };

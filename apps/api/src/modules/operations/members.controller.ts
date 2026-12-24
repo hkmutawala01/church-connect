@@ -25,13 +25,18 @@ export class MembersController {
     @CurrentContext() ctx: TenantRequestContext,
     @Query(new ZodValidationPipe(memberListSchema)) query: Record<string, string>,
   ) {
-    return this.membersService.list(ctx.tenantId!, ctx.userId, {
-      q: query.q,
-      status: query.status,
-      branchId: query.branchId,
-      page: Number(query.page ?? 1),
+    return this.membersService.list(
+      ctx.tenantId!,
+      ctx.userId,
+      {
+        q: query.q,
+        status: query.status,
+        branchId: query.branchId,
+        page: Number(query.page ?? 1),
       pageSize: Number(query.pageSize ?? 25),
-    });
+      },
+      ctx.branchId,
+    );
   }
 
   @Get(':id')

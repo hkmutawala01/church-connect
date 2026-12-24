@@ -28,10 +28,15 @@ export class VisitorsController {
     @CurrentContext() ctx: TenantRequestContext,
     @Query(new ZodValidationPipe(paginationSchema)) query: Record<string, string>,
   ) {
-    return this.visitorsService.list(ctx.tenantId!, ctx.userId, {
-      page: Number(query.page ?? 1),
-      pageSize: Number(query.pageSize ?? 25),
-    });
+    return this.visitorsService.list(
+      ctx.tenantId!,
+      ctx.userId,
+      {
+        page: Number(query.page ?? 1),
+        pageSize: Number(query.pageSize ?? 25),
+      },
+      ctx.branchId,
+    );
   }
 
   @Get('followups')

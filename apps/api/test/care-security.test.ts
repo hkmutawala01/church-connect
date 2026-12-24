@@ -424,7 +424,12 @@ describe('welfare disbursement approval', () => {
     const cases = await authed(app, seniorPastor).get('/v1/welfare');
     expect(cases.status).toBe(200);
     expect(cases.body.items.length).toBeGreaterThan(0);
-    const caseId = cases.body.items[0].id;
+    // H15: disbursements are refused on resolved/closed cases — pick an
+    // ACTIVE one for the positive control.
+    const caseId =
+      (cases.body.items as { id: string; status: string }[]).find(
+        (c) => c.status === 'open' || c.status === 'in_progress',
+      )?.id ?? cases.body.items[0].id;
 
     const admin = await loginAs(app, 'admin@hkm.example', tenants.hkm);
     const denied = await authed(app, admin).post(`/v1/welfare/${caseId}/disbursements`, {

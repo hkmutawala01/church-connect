@@ -76,7 +76,7 @@ const welfareCaseSchema = z.object({
 const welfareDisburseSchema = z.object({
   amount: z.string().regex(/^\d{1,12}(\.\d{1,2})?$/),
   method: z.enum(['cash', 'mobile_money', 'bank']).default('cash'),
-  approvedByMemberId: uuidSchema.optional(),
+  // H15: approvedByMemberId is resolved from the signed-in user, never sent.
   notes: z.string().trim().max(500).optional(),
 });
 

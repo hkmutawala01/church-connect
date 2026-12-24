@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import {
  accountCreateSchema,
@@ -17,8 +17,18 @@ import { AuditService } from '../../common/audit.service';
 import { z } from 'zod';
 import { GivingService } from './giving.service';
 import { AccountingService } from './accounting.service';
+import { MpesaSettingsService } from './mpesa-settings.service';
 
 // Audit round 3, M4: previously-raw update bodies are schema-validated.
+const mpesaSettingsSchema = z.object({
+  environment: z.enum(['sandbox', 'production']).default('sandbox'),
+  consumerKey: z.string().trim().min(5).max(200),
+  consumerSecret: z.string().trim().min(5).max(200),
+  passkey: z.string().trim().min(5).max(200),
+  shortcode: z.string().trim().regex(/^\d{4,10}$/),
+  callbackBaseUrl: z.string().trim().url(),
+});
+
 const expenseDecisionSchema = z.object({
   decision: z.enum(['approved', 'rejected', 'paid']),
 });
@@ -115,6 +125,7 @@ export class AccountingController {
     private readonly accountingService: AccountingService,
     private readonly givingService: GivingService,
     private readonly audit: AuditService,
+    private readonly mpesaSettingsService: MpesaSettingsService,
   ) {}
 
   @Get('accounts')
@@ -175,6 +186,39 @@ export class AccountingController {
   @RequirePermissions('accounting:approve')
   async reverseEntry(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
     return this.accountingService.reverseJournalEntry(ctx.tenantId!, ctx.userId, id);
+  }
+
+  /**
+   * C6 (audit 1): this church's OWN M-Pesa paybill (masked read-back —
+   * secrets are encrypted at rest and never returned).
+   */
+  @Get('mpesa/settings')
+  @RequirePermissions('settings:write')
+  async mpesaSettings(@CurrentContext() ctx: TenantRequestContext) {
+    return this.mpesaSettingsService.view(ctx.tenantId!, ctx.userId);
+  }
+
+  /** C6: store per-tenant Daraja credentials (AES-256-GCM at rest). */
+  @Put('mpesa/settings')
+  @RequirePermissions('settings:write')
+  async saveMpesaSettings(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Body(new ZodValidationPipe(mpesaSettingsSchema)) body: Record<string, unknown>,
+  ) {
+    const result = await this.mpesaSettingsService.save(
+      ctx.tenantId!,
+      ctx.userId,
+      body as never,
+    );
+    await this.audit.record({
+      action: 'finance.mpesa_settings_saved',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'tenant',
+      resourceId: ctx.tenantId!,
+      metadata: { environment: (body as { environment?: string }).environment, shortcode: (body as { shortcode?: string }).shortcode },
+    });
+    return result;
   }
 
   @Get('expenses')

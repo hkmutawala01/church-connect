@@ -39,8 +39,16 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Build packages
         run: pnpm build
-      - name: Typecheck
-        run: pnpm typecheck
+      - name: Typecheck (API, web, database, packages — and the mobile app)
+        run: |
+          pnpm typecheck
+          pnpm --filter @church-connect/mobile typecheck
+
+      # Original audit, tooling: "no linter, formatter check or dependency
+      # scan". The dependency audit fails the build on HIGH or CRITICAL
+      # advisories in production dependencies.
+      - name: Dependency audit (high+ blocks the build)
+        run: pnpm audit --prod --audit-level high
       # Re-audit: "there is still no lint setup" — the flat config now
       # gates every push (errors fatal; warnings tolerated at 100).
       - name: Lint

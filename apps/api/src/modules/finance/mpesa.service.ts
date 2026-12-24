@@ -45,6 +45,7 @@ import { generateOpaqueToken } from '@church-connect/auth';
 import { DB } from '../../common/tokens';
 import { AuditService } from '../../common/audit.service';
 import { DarajaClient, DarajaError, loadDarajaConfig, normaliseMsisdn, DARAJA_CLIENT_OVERRIDE } from './daraja.client';
+import { MpesaSettingsService } from './mpesa-settings.service';
 import { completeDonationLedger, reverseDonationLedger } from './donation-ledger';
 
 /** Safaricom STK transaction limits (KES) — enforced before initiation. */
@@ -66,6 +67,7 @@ export class MpesaService {
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly audit: AuditService,
+    private readonly mpesaSettings: MpesaSettingsService,
     /** Test seam: a stubbed Daraja client to drive LIVE-mode verification paths. */
     @Optional()
     @Inject(DARAJA_CLIENT_OVERRIDE)
@@ -80,6 +82,21 @@ export class MpesaService {
   }
 
   /**
+   * C6 (audit 1): every church gets its OWN paybill when it has stored
+   * credentials (tenant_mpesa_settings, encrypted at rest); deployments
+   * without tenant credentials fall back to the global Daraja
+   * configuration, then to simulated (refused in production below).
+   */
+  private async clientFor(tenantId: string): Promise<DarajaClient | null> {
+    return (await this.mpesaSettings.resolve(tenantId)) ?? this.liveClient;
+  }
+
+  /** Per-tenant mode for audit metadata. */
+  private async modeFor(tenantId: string): Promise<'live' | 'simulated'> {
+    return (await this.clientFor(tenantId)) ? 'live' : 'simulated';
+  }
+
+  /**
    * C1 (audit round 5): a deployment without Daraja credentials must never
    * accept money traffic. Previously production silently fell back to
    * simulated mode — in which the callback IS the trusted confirmation —
@@ -87,8 +104,9 @@ export class MpesaService {
    * MPESA_ALLOW_SIMULATED=explicitly-acknowledged-simulation is the
    * documented escape hatch for staging environments.
    */
-  private assertMoneySafe(): void {
-    if (this.liveClient) return;
+  private async assertMoneySafe(tenantId?: string): Promise<void> {
+    if (tenantId && (await this.clientFor(tenantId))) return;
+    if (!tenantId && this.liveClient) return;
     if (
       process.env.NODE_ENV === 'production' &&
       process.env.MPESA_ALLOW_SIMULATED !== 'explicitly-acknowledged-simulation'
@@ -107,7 +125,7 @@ export class MpesaService {
    * STK push to the member's phone. Nothing is receipted or posted yet.
    */
   async initiate(tenantId: string, userId: string, input: InitiateMpesaInput) {
-    this.assertMoneySafe();
+    await this.assertMoneySafe(tenantId);
     const requestedMinor = toMinorUnits(input.amount); // throws on malformed input
     if (requestedMinor < MPESA_MIN_MINOR) throw new ServiceUnavailableException('Minimum M-Pesa gift is KES 1.00.');
     if (requestedMinor > MPESA_MAX_MINOR) throw new ServiceUnavailableException('Amount exceeds the M-Pesa per-transaction limit.');
@@ -140,9 +158,10 @@ export class MpesaService {
     let providerRef: string;
     let customerMessage: string;
     let mode: 'live' | 'simulated';
-    if (this.liveClient) {
+    const client = await this.clientFor(tenantId);
+    if (client) {
       try {
-        const push = await this.liveClient.stkPush({
+        const push = await client.stkPush({
           amountMinor,
           phone,
           accountReference: fund.name.slice(0, 12),
@@ -254,7 +273,7 @@ export class MpesaService {
    * not retry forever; unknown refs are logged and accepted.
    */
   async handleCallback(tenantId: string, rawBody: unknown): Promise<{ ResultCode: number; ResultDesc: string }> {
-    this.assertMoneySafe(); // C1: no trusted-callback processing without credentials
+    await this.assertMoneySafe(tenantId); // C1: no trusted-callback processing without credentials
     const cb = this.parseCallback(rawBody);
     if (!cb) return { ResultCode: 0, ResultDesc: 'Accepted (unrecognised payload)' };
 
@@ -321,6 +340,7 @@ export class MpesaService {
     cb: NonNullable<ReturnType<MpesaService['parseCallback']>>,
     payloadHash: string,
   ): Promise<{ ResultCode: number; ResultDesc: string }> {
+    const callbackClient = await this.clientFor(tenantId);
 
     const payment = await runAsTenant(this.db, tenantId, async (tx) => {
       const [row] = await tx
@@ -357,9 +377,49 @@ export class MpesaService {
       return { ResultCode: 0, ResultDesc: 'Accepted (already final)' };
     }
 
-    // A FAILURE claim carries no financial risk (it refuses money, never
-    // moves it) — apply it directly in both modes.
+    // M7 (audit 1): a failure claim on a LIVE payment must be confirmed by
+    // the provider before it is applied. A forged failure on a transaction
+    // the customer actually PAID would destroy their receipt while the
+    // money was collected — the same harm the audit called out for cents.
     if (cb.resultCode !== 0) {
+      if (callbackClient) {
+        try {
+          const query = await callbackClient.stkQuery(cb.checkoutRequestId);
+          if (query.resultCode === '0') {
+            // The provider says SUCCESS — the failure claim is contradicted.
+            // Never apply it; hold for the reconciliation sweep, which will
+            // complete the payment through the verified query path.
+            await this.audit.record({
+              action: 'payments.mpesa.failure_claim_contradicted',
+              tenantId,
+              resourceType: 'payment_transaction',
+              resourceId: payment.id,
+              metadata: {
+                providerRef: cb.checkoutRequestId,
+                claimedResult: cb.resultCode,
+                claimedDesc: cb.resultDesc,
+                providerResultCode: query.resultCode,
+              },
+            });
+            return { ResultCode: 0, ResultDesc: 'Accepted — held for verification' };
+          }
+          // Provider confirms the failure — safe to finalise.
+        } catch (err) {
+          if (err instanceof DarajaError) {
+            // Cannot verify — fail closed: the payment stays `initiated`
+            // and reconciliation re-verifies when Daraja recovers.
+            await this.audit.record({
+              action: 'payments.mpesa.failure_claim_unverifiable',
+              tenantId,
+              resourceType: 'payment_transaction',
+              resourceId: payment.id,
+              metadata: { providerRef: cb.checkoutRequestId, error: (err as Error).message },
+            });
+            return { ResultCode: 0, ResultDesc: 'Accepted — held for verification' };
+          }
+          throw err;
+        }
+      }
       await runAsTenant(this.db, tenantId, async (tx) => {
         await this.finalise(tx, payment.id, payment.donationId!, 'failed', { reason: cb.resultDesc });
       });
@@ -368,7 +428,7 @@ export class MpesaService {
         tenantId,
         resourceType: 'payment_transaction',
         resourceId: payment.id,
-        metadata: { providerRef: cb.checkoutRequestId, resultCode: cb.resultCode, resultDesc: cb.resultDesc },
+        metadata: { providerRef: cb.checkoutRequestId, resultCode: cb.resultCode, resultDesc: cb.resultDesc, verified: await this.modeFor(tenantId) },
       });
       return { ResultCode: 0, ResultDesc: 'Accepted' };
     }
@@ -378,7 +438,7 @@ export class MpesaService {
       | { kind: 'confirmed'; receipt?: string; receiptProvenance: 'provider_query' | 'callback' | 'simulated' }
       | { kind: 'not_confirmable'; reason: string; detail: Record<string, unknown> };
 
-    if (this.liveClient) {
+    if (callbackClient) {
       // Essential confirmation fields are REQUIRED in live mode — a sparse
       // success payload is not confirmable.
       if (cb.amount == null || cb.mpesaReceiptNumber == null) {
@@ -389,7 +449,7 @@ export class MpesaService {
         };
       } else {
         try {
-          const query = await this.liveClient.stkQuery(cb.checkoutRequestId);
+          const query = await callbackClient.stkQuery(cb.checkoutRequestId);
           if (query.resultCode === '0') {
             // Provider confirms. Cross-check receipts when the query exposes one.
             if (
@@ -457,11 +517,15 @@ export class MpesaService {
     const outcome = await runAsTenant(this.db, tenantId, async (tx) => {
       // Re-check status: a concurrent reconciliation may have completed this
       // payment while we were verifying (or vice versa) — exactly once wins.
+      // H12 (audit 1): the re-check LOCKS the row — two concurrent
+      // verifications of the same payment must serialise, or both pass the
+      // status check and both post their ledger entry.
       const [fresh] = await tx
         .select({ status: paymentTransactions.status })
         .from(paymentTransactions)
         .where(eq(paymentTransactions.id, payment.id))
-        .limit(1);
+        .limit(1)
+        .for('update');
       if (fresh?.status !== 'initiated') return { kind: 'already_final' as const };
 
       // Verify the confirmed amount matches what we initiated.
@@ -495,7 +559,7 @@ export class MpesaService {
                 // Distinguishes a provider-confirmed receipt from
                 // callback-supplied metadata (audit round 2 recommendation).
                 mpesaReceiptProvenance: outcome.receiptProvenance,
-                verifiedBy: this.liveClient ? 'daraja_stk_query' : 'simulated',
+                verifiedBy: (await this.clientFor(tenantId)) ? 'daraja_stk_query' : 'simulated',
               }
             : { providerRef: cb.checkoutRequestId, resultCode: cb.resultCode, resultDesc: cb.resultDesc },
       });
@@ -540,12 +604,12 @@ export class MpesaService {
     let stillPending = 0;
 
     for (const payment of stale) {
-      if (!this.liveClient) {
+      if (!(await this.clientFor(tenantId))) {
         stillPending += 1;
         continue;
       }
       try {
-        const query = await this.liveClient.stkQuery(payment.providerRef);
+        const query = await (await this.clientFor(tenantId))!.stkQuery(payment.providerRef);
         if (query.resultCode === '0') {
           await runAsTenant(this.db, tenantId, async (tx) => {
             const [fresh] = await tx
@@ -576,7 +640,7 @@ export class MpesaService {
       }
     }
 
-    return { mode: this.mode, checked: stale.length, completed, failed, stillPending };
+    return { mode: await this.modeFor(tenantId), checked: stale.length, completed, failed, stillPending };
   }
 
   // ── Reversals (audit H2) ─────────────────────────────────────────────────
@@ -603,7 +667,10 @@ export class MpesaService {
         })
         .from(paymentTransactions)
         .where(and(eq(paymentTransactions.id, paymentId), eq(paymentTransactions.tenantId, tenantId)))
-        .limit(1);
+        .limit(1)
+        // H12: serialise reversals against concurrent completion/reversal
+        // attempts on the same payment.
+        .for('update');
       return row;
     }, userId);
     if (!payment) throw new NotFoundException('Payment not found.');
@@ -659,10 +726,11 @@ export class MpesaService {
       actorId: userId,
       resourceType: 'payment_reversal',
       resourceId: reversalId,
-      metadata: { paymentId: payment.id, donationId: payment.donationId, amount: payment.amount, providerTxnId: mpesaReceipt, reason: input.reason, mode: this.mode },
+      metadata: { paymentId: payment.id, donationId: payment.donationId, amount: payment.amount, providerTxnId: mpesaReceipt, reason: input.reason, mode: await this.modeFor(tenantId) },
     });
 
-    if (this.liveClient) {
+    const reversalClient = await this.clientFor(tenantId);
+    if (reversalClient) {
       // Live: ask Safaricom — passing the tenant so BOTH callback URLs are
       // tenant-scoped and match the API routes exactly. Safaricom's
       // synchronous acceptance carries the OriginatorConversationID, which
@@ -670,10 +738,10 @@ export class MpesaService {
       // (see handleReversalResult). A rejected request marks the reversal
       // `failed` so it can be re-requested.
       try {
-        const request = await this.liveClient.reverse({
+        const request = await reversalClient.reverse({
           transactionId: mpesaReceipt,
           amountMinor: toMinorUnits(payment.amount),
-          receiverShortcode: this.liveClient.shortcode,
+          receiverShortcode: reversalClient.shortcode,
           remarks: input.reason,
           tenantId,
         });
@@ -703,12 +771,12 @@ export class MpesaService {
         });
         throw new ServiceUnavailableException(`Daraja rejected the reversal request: ${(err as Error).message}`);
       }
-      return { reversalId, status: 'requested', mode: this.mode };
+      return { reversalId, status: 'requested', mode: await this.modeFor(tenantId) };
     }
 
     // Simulated: no provider handshake — complete the reversal now.
     await this.completeReversal(tenantId, reversalId);
-    return { reversalId, status: 'completed', mode: this.mode };
+    return { reversalId, status: 'completed', mode: await this.modeFor(tenantId) };
   }
 
   /**

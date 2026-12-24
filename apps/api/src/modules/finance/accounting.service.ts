@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, count, desc, eq, sql } from 'drizzle-orm';
 import {
   type Db,
@@ -14,6 +14,7 @@ import {
 } from '@church-connect/database';
 import { DB } from '../../common/tokens';
 import { toMinorUnits, fromMinorUnits, pageBounds } from '@church-connect/validation';
+import { accountByCode, firstAccountOfType, postSimpleEntry } from './donation-ledger';
 
 /**
  * Accounting: chart of accounts, the double-entry ledger, expenses and bank
@@ -254,23 +255,95 @@ export class AccountingService {
     }, userId);
   }
 
-  async createExpense(tenantId: string, userId: string, input: { title: string; amount: string; category: string; notes?: string; requesterMemberId?: string }) {
+  async createExpense(tenantId: string, userId: string, input: { title: string; amount: string; category: string; notes?: string }) {
     const amount = fromMinorUnits(toMinorUnits(input.amount));
     return runAsTenant(this.db, tenantId, async (tx) => {
+      // H14: the requester is resolved from the signed-in user, never from
+      // the request body (a client-supplied requester would bypass the
+      // self-approval guard on the decision step).
+      const [actorMember] = await tx
+        .select({ id: members.id })
+        .from(members)
+        .where(and(eq(members.tenantId, tenantId), eq(members.userId, userId)))
+        .limit(1);
       const [created] = await tx
         .insert(expenses)
-        .values({ tenantId, ...input, amount, requestedByMemberId: input.requesterMemberId, status: 'submitted' })
+        .values({ tenantId, ...input, amount, requestedByMemberId: actorMember?.id ?? null, status: 'submitted' })
         .returning();
       return created;
     }, userId);
   }
 
-  async decideExpense(tenantId: string, userId: string, expenseId: string, decision: 'approved' | 'rejected' | 'paid', decidedByMemberId?: string) {
+  /**
+   * H14 (audit 1): the expense decision flow is complete and safe.
+   *  - approved/rejected apply to SUBMITTED requests only;
+   *  - paid applies to APPROVED requests only (the old single `status =
+   *    'submitted'` guard made approved → paid impossible);
+   *  - paying posts the ledger entry (debit expense account, credit cash);
+   *  - the decision-maker is resolved from the signed-in user, never from
+   *    the request body;
+   *  - nobody approves or pays out their own request.
+   */
+  async decideExpense(tenantId: string, userId: string, expenseId: string, decision: 'approved' | 'rejected' | 'paid') {
     return runAsTenant(this.db, tenantId, async (tx) => {
+      const [actorMember] = await tx
+        .select({ id: members.id })
+        .from(members)
+        .where(and(eq(members.tenantId, tenantId), eq(members.userId, userId)))
+        .limit(1);
+      const [expense] = await tx
+        .select()
+        .from(expenses)
+        .where(and(eq(expenses.id, expenseId), eq(expenses.tenantId, tenantId)))
+        .limit(1)
+        .for('update');
+      if (!expense) throw new NotFoundException('Expense not found.');
+      if (expense.requestedByMemberId && expense.requestedByMemberId === actorMember?.id) {
+        throw new ForbiddenException('You cannot approve, reject or pay out your own expense request.');
+      }
+
+      if (decision === 'paid') {
+        if (expense.status !== 'approved') {
+          throw new ConflictException(
+            `Only APPROVED expenses can be paid (current status: ${expense.status}).`,
+          );
+        }
+        const debit = await firstAccountOfType(tx, tenantId, 'expense', '5000');
+        const credit = await accountByCode(tx, tenantId, '1000');
+        if (!debit || !credit) {
+          throw new BadRequestException(
+            'The chart of accounts needs an expense account and the cash account (1000) before expenses can be paid.',
+          );
+        }
+        const ledger = await postSimpleEntry(tx, {
+          tenantId,
+          reference: 'EXPENSE',
+          description: `Expense payment — ${expense.title}`,
+          entryDate: new Date().toISOString().slice(0, 10),
+          debitAccountId: debit.id,
+          creditAccountId: credit.id,
+          amount: expense.amount,
+          debitMemo: expense.category,
+          creditMemo: 'Cash payment',
+        });
+        const [updated] = await tx
+          .update(expenses)
+          .set({ status: 'paid', decidedAt: new Date(), decidedByMemberId: actorMember?.id ?? null, notes: `${expense.notes ?? ''}${expense.notes ? ' | ' : ''}ledger:${ledger.journalEntryId}`.slice(0, 500) })
+          .where(and(eq(expenses.id, expenseId), eq(expenses.status, 'approved')))
+          .returning();
+        if (!updated) throw new ConflictException('Expense was no longer approved.');
+        return updated;
+      }
+
+      if (expense.status !== 'submitted') {
+        throw new ConflictException(
+          `Only SUBMITTED expenses can be ${decision === 'approved' ? 'approved' : 'rejected'} (current status: ${expense.status}).`,
+        );
+      }
       const [updated] = await tx
         .update(expenses)
-        .set({ status: decision, decidedAt: new Date(), decidedByMemberId: decidedByMemberId ?? null })
-        .where(and(eq(expenses.id, expenseId), eq(expenses.tenantId, tenantId), eq(expenses.status, 'submitted')))
+        .set({ status: decision, decidedAt: new Date(), decidedByMemberId: actorMember?.id ?? null })
+        .where(and(eq(expenses.id, expenseId), eq(expenses.status, 'submitted')))
         .returning();
       if (!updated) throw new NotFoundException('Submitted expense not found.');
       return updated;

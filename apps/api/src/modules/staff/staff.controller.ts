@@ -148,3 +148,34 @@ export class StaffController {
     return result;
   }
 }
+
+const dsarDecisionSchema = z.object({
+  status: z.enum(['in_progress', 'completed', 'rejected']),
+  note: z.string().trim().max(500).optional(),
+});
+
+// ── H9 (audit 1): data-subject request processing (Kenya Data Protection Act) ──
+
+@Controller('staff/data-requests')
+@ApiTags('staff')
+export class StaffDataRequestController {
+  constructor(private readonly staffService: StaffService) {}
+
+  /** Every data-subject request in this church, newest first. */
+  @Get()
+  @RequirePermissions('settings:write')
+  async listRequests(@CurrentContext() ctx: TenantRequestContext) {
+    return this.staffService.listDataSubjectRequests(ctx.tenantId!, ctx.userId);
+  }
+
+  /** Process a request — completed / rejected / in_progress. */
+  @Patch(':id')
+  @RequirePermissions('settings:write')
+  async resolveRequest(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+    @Body(new ZodValidationPipe(dsarDecisionSchema)) body: { status: 'in_progress' | 'completed' | 'rejected'; note?: string },
+  ) {
+    return this.staffService.resolveDataSubjectRequest(ctx.tenantId!, ctx.userId, id, body);
+  }
+}

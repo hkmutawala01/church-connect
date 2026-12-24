@@ -25,13 +25,17 @@ export const tenants = pgTable('tenants', {
   id: uuid('id').primaryKey().defaultRandom(),
   name: text('name').notNull(),
   slug: text('slug').notNull().unique(),
-  /** pending | active | suspended */
+  /** pending | active | suspended | offboarded (C3: soft-deleted, purge after the retention window) */
   status: text('status').notNull().default('pending'),
   timezone: text('timezone').notNull().default('Africa/Nairobi'),
   currency: text('currency').notNull().default('KES'),
   country: text('country'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  /** C3: set when the tenant is offboarded (soft delete). */
+  offboardedAt: timestamp('offboarded_at', { withTimezone: true }),
+  /** C3: hard purge only after this retention window. */
+  purgeNotBefore: timestamp('purge_not_before', { withTimezone: true }),
 });
 
 export const tenantDomains = pgTable('tenant_domains', {
@@ -199,3 +203,38 @@ export const dataSubjectRequests = pgTable(
     index('data_subject_requests_tenant_idx').on(t.tenantId, t.status),
   ],
 );
+
+/**
+ * C6 (audit 1): per-tenant M-Pesa credentials — every church gets its own
+ * paybill. Secrets are AES-256-GCM ENCRYPTED (ENCRYPTION_KEY) before they
+ * reach the database; a database dump must not yield Daraja credentials.
+ */
+export const tenantMpesaSettings = pgTable('tenant_mpesa_settings', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .unique()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  /** sandbox | production */
+  environment: text('environment').notNull().default('sandbox'),
+  consumerKeyEncrypted: text('consumer_key_encrypted').notNull(),
+  consumerSecretEncrypted: text('consumer_secret_encrypted').notNull(),
+  passkeyEncrypted: text('passkey_encrypted').notNull(),
+  shortcode: text('shortcode').notNull(),
+  callbackBaseUrl: text('callback_base_url').notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * H19 (audit 1): membership and visitor numbers must never be derived
+ * from a COUNT of current rows — converting a visitor lowers the count
+ * and the next number is reused (unique-violation loop). One atomic
+ * counter row per tenant.
+ */
+export const tenantMembershipCounters = pgTable('tenant_membership_counters', {
+  tenantId: uuid('tenant_id')
+    .primaryKey()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  lastMemberNumber: integer('last_member_number').notNull().default(0),
+  lastVisitorNumber: integer('last_visitor_number').notNull().default(0),
+});

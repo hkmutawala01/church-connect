@@ -37,6 +37,9 @@ export interface TenantRequestContext {
   userId: string;
   /** Present for tenant-scoped requests. */
   tenantId?: string;
+  /** H5 (audit 1): present when the actor's role is bound to ONE branch —
+   * branch-scoped listings only show that branch (plus unassigned rows). */
+  branchId?: string;
   /** Present for platform-scoped requests. */
   platform?: boolean;
   permissions: Set<string>;

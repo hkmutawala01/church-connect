@@ -171,6 +171,94 @@ Legend: **Implemented** (works end-to-end) · **Partial** (core path works, gaps
 | Church governance sign-off (roles, financial authority) | Pending |
 
 
+## Re-audit of the two former audits (latest)
+
+A line-by-line comparison of BOTH former audit files — the original code
+and security audit (44 findings) and the second-audit report (N1-N13) —
+against the code as it stood, verified IN CODE (not from this register).
+**Honest verdict: the register was ahead of the truth.** Most findings were
+genuinely closed across the rounds, but twelve items the earlier rounds had
+left "open by design" were still open, and are now closed here:
+
+- **C3 — export & offboarding.** The "full export" still returned COUNTS
+  (`members: memberRows.length`), and offboarding still hard-deleted the
+  tenant. Now: the export is a dual-control flow — platform staff request
+  it, the CHURCH OWNER receives a one-time code by email, and only the code
+  unlocks a COMPLETE export of every tenant table (introspected, so new
+  tables are included automatically). Offboarding is a SOFT delete
+  (`status='offboarded'`, access cut immediately) with a 30-day retention
+  window; the hard purge runs as a separate daily step (ledger-cascade
+  safe). Tests: authorisation flow incl. wrong/reused codes, complete
+  tables, soft-delete window.
+- **C6 — one shared paybill.** Tenants now store their OWN Daraja
+  credentials (`tenant_mpesa_settings`, migration 0012) AES-256-GCM
+  encrypted at rest; every money operation resolves the tenant's client
+  first, with the deployment-level credentials as fallback and production
+  still refusing unconfigured M-Pesa entirely. Secrets never come back from
+  the API (masked read-back). Tests: encrypted-at-rest, masked, denied to
+  members without `settings:write`.
+- **H5 — branch scope.** The seeded branch pastor's role carried a branch
+  binding the guard ignored. The scope guard now exposes the actor's branch
+  and members/visitors listings enforce it (own branch + unassigned).
+  Test: the branch pastor's member list is strictly smaller than the
+  owner's and never crosses branches.
+- **H9 — data-subject requests.** Staff can now list and process
+  (`completed`/`rejected`/`in_progress`) every data-subject request
+  (`/v1/staff/data-requests`, `settings:write`, audit-logged); members see
+  the outcome in their own view. Test covers file → process → member view.
+- **H12 — completion/reversal races.** The payment row is locked
+  (`SELECT … FOR UPDATE`) before every status re-check and reversal
+  decision, so two concurrent verifications can no longer both post.
+- **H14 — expenses.** `approved → paid` now works (the old guard demanded
+  `submitted` for every decision), paying posts a balanced ledger entry
+  (draft → lines → post), the decision-maker is resolved from the session
+  (the body no longer carries the approver), and nobody approves or pays
+  their own request (the requester is also resolved from the session — a
+  client-supplied requester would have bypassed the guard).
+- **H15 — welfare disbursements.** Refused on resolved/closed cases, capped
+  at the case's requested amount (cumulative check), approver resolved from
+  the session, and every disbursement posts a balanced WELFARE ledger entry.
+- **H16 — automations stopped after day one.** Every daily run now enqueues
+  TOMORROW's job (dated, idempotent). The first attempt of this fix had the
+  dedup date and the run time disagree — the worker would have claimed the
+  row immediately and looped; caught and fixed before commit.
+- **H19 — visitor numbering.** Numbers came from COUNT(current visitors) —
+  converting a visitor lowered the count and forced duplicate numbers
+  (permanent registration failure). Both member and visitor numbers now
+  come from a per-tenant counter row bumped atomically
+  (`tenant_membership_counters`). Test: convert a visitor, register another.
+- **H20 — campaigns.** The channel is now honoured: EMAIL campaigns are
+  really delivered through the SMTP adapter (per-recipient
+  sent/queued/failed/skipped_no_email_account statuses, campaign only
+  reaches `sent` when the sends complete); SMS is refused honestly at
+  creation (no provider is integrated) instead of being marked sent.
+- **M7 — forged failure callbacks.** In live mode a FAILURE claim is also
+  provider-verified: if Safaricom's status query says SUCCESS, the claim is
+  held (and audited) — a forged failure can no longer destroy a paid
+  member's receipt. Test: contradicting stub proves the payment stays
+  `initiated`.
+- **M10 — key versioning/rotation.** `ENCRYPTION_KEY_V2` seals new
+  confidential payloads with a versioned, scrypt-derived key (`v2:`
+  prefix); legacy payloads stay readable, and removing a needed key fails
+  loudly. Rotation is incremental (rows re-wrap on write).
+
+Also closed from the audits' remainders: CI gained a dependency audit
+(`pnpm audit --prod --audit-level high`) and the mobile app's typecheck;
+the Terraform README no longer describes resources it does not create (the
+namespace is what it provisions; database/media/DNS are documented to their
+real homes).
+
+**Verified as genuinely fixed earlier (spot-checked in code this round):**
+C1, C2, C4, C5 (CVE + secret + labelled placeholder giving), C7, H1-H4,
+H6-H13 (including the reversal-leg conversation binding and retry-match
+ordering), H17-H23, M1-M6, M8, M9, M11-M14, N1-N13, the technical re-audit's
+N1-N7, and the second audit's reversal/monitoring/CI/backup mediums.
+
+**Still external (release gates, not code):** the independent penetration
+test, a live M-Pesa sandbox test with real Daraja credentials, ODPC
+registration — and per-deployment values: SMTP credentials, real secrets,
+and (optionally) `ENCRYPTION_KEY_V2` for key rotation.
+
 ## Technical re-audit (latest)
 
 Every finding from the re-audit of this upload is closed, and each is
@@ -269,9 +357,9 @@ drills pass):
   (one ACTIVE check-in per child per day, 409 on duplicates) and bounds
   the attempt counter; H12 receipt numbering is computed at insert time.
 
-Still open by design (unchanged from the audit's own list): N9/M1 email
-delivery, C3, C6, H5, H9, H12 (reversal leg), H14, H15, H16, H19, H20, M7,
-M10, and the independent penetration test before release.
+*Superseded — every code item in this list is closed; see "Re-audit of the
+two former audits (latest)" below. The independent penetration test remains
+a release gate.*
 
 ## Audit round 4 — re-audit pass (latest)
 
@@ -298,9 +386,9 @@ found nine remaining items; all are now implemented and tested:
   production web build verified. The public giving page remains a
   placeholder until per-tenant paybills (C6).
 
-Still open by design (feature-scale, tracked below): C1, C2, C3, C6, H5,
-H8, H9, H11, H12, H14, H15, H16, H19, H20, H21, M6, M7, M9, M10, M13, and
-the independent penetration test before release.
+*Superseded — closed across later rounds; see the sections below and
+"Re-audit of the two former audits (latest)". The independent penetration
+test remains a release gate.*
 
 ## Audit round 4 remediation (previous)
 

@@ -2,9 +2,24 @@
 
 OpenTofu manages the cloud resources around the Kubernetes cluster; the
 application itself ships as container images applied through
-`infrastructure/k8s/` (or a GitOps tool of your choice). This module keeps
-the cluster-adjacent pieces declarative: node pools, the PostgreSQL instance,
-object storage for media, and DNS.
+`infrastructure/k8s/` (or a GitOps tool of your choice).
+
+**Honest scope (audit C7 follow-up):** this module currently creates the
+`church-connect` Kubernetes namespace ONLY. The earlier README claimed node
+pools, a managed PostgreSQL instance, object storage and DNS — none of which
+were in the plan. Where those pieces actually come from:
+
+- **Database** — `infrastructure/compose.yaml` (single-host) or a managed
+  PostgreSQL of your choice (the k8s manifests expect an external DB via
+  `church-connect-secrets`; the restricted `church_owner` /
+  `church_app` roles and migrations are created by the API image itself).
+- **Media storage** — the `sermon-storage` PersistentVolumeClaim in
+  `infrastructure/k8s/` (or a `StorageClass`/CSI bucket you provision).
+- **DNS / TLS** — the Ingress hostnames + `church-connect-tls` secret.
+
+Extending this module to provision those directly is deliberately left to
+the deploying organisation: the cloud provider, region and sizing are
+site-specific decisions we will not guess for you.
 
 ## Usage
 

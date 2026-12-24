@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.dataSubjectRequests = exports.auditLogs = exports.subscriptionInvoices = exports.tenantSubscriptions = exports.subscriptionPlans = exports.tenantSettings = exports.tenantBranding = exports.tenantDomains = exports.tenants = void 0;
+exports.tenantMembershipCounters = exports.tenantMpesaSettings = exports.dataSubjectRequests = exports.auditLogs = exports.subscriptionInvoices = exports.tenantSubscriptions = exports.subscriptionPlans = exports.tenantSettings = exports.tenantBranding = exports.tenantDomains = exports.tenants = void 0;
 /**
  * Platform & tenant registry domain.
  *
@@ -13,13 +13,17 @@ exports.tenants = (0, pg_core_1.pgTable)('tenants', {
     id: (0, pg_core_1.uuid)('id').primaryKey().defaultRandom(),
     name: (0, pg_core_1.text)('name').notNull(),
     slug: (0, pg_core_1.text)('slug').notNull().unique(),
-    /** pending | active | suspended */
+    /** pending | active | suspended | offboarded (C3: soft-deleted, purge after the retention window) */
     status: (0, pg_core_1.text)('status').notNull().default('pending'),
     timezone: (0, pg_core_1.text)('timezone').notNull().default('Africa/Nairobi'),
     currency: (0, pg_core_1.text)('currency').notNull().default('KES'),
     country: (0, pg_core_1.text)('country'),
     createdAt: (0, pg_core_1.timestamp)('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: (0, pg_core_1.timestamp)('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    /** C3: set when the tenant is offboarded (soft delete). */
+    offboardedAt: (0, pg_core_1.timestamp)('offboarded_at', { withTimezone: true }),
+    /** C3: hard purge only after this retention window. */
+    purgeNotBefore: (0, pg_core_1.timestamp)('purge_not_before', { withTimezone: true }),
 });
 exports.tenantDomains = (0, pg_core_1.pgTable)('tenant_domains', {
     id: (0, pg_core_1.uuid)('id').primaryKey().defaultRandom(),
@@ -147,3 +151,36 @@ exports.dataSubjectRequests = (0, pg_core_1.pgTable)('data_subject_requests', {
     (0, pg_core_1.unique)('data_subject_requests_id_tenant_uq').on(t.id, t.tenantId),
     (0, pg_core_1.index)('data_subject_requests_tenant_idx').on(t.tenantId, t.status),
 ]);
+/**
+ * C6 (audit 1): per-tenant M-Pesa credentials — every church gets its own
+ * paybill. Secrets are AES-256-GCM ENCRYPTED (ENCRYPTION_KEY) before they
+ * reach the database; a database dump must not yield Daraja credentials.
+ */
+exports.tenantMpesaSettings = (0, pg_core_1.pgTable)('tenant_mpesa_settings', {
+    id: (0, pg_core_1.uuid)('id').primaryKey().defaultRandom(),
+    tenantId: (0, pg_core_1.uuid)('tenant_id')
+        .notNull()
+        .unique()
+        .references(() => exports.tenants.id, { onDelete: 'cascade' }),
+    /** sandbox | production */
+    environment: (0, pg_core_1.text)('environment').notNull().default('sandbox'),
+    consumerKeyEncrypted: (0, pg_core_1.text)('consumer_key_encrypted').notNull(),
+    consumerSecretEncrypted: (0, pg_core_1.text)('consumer_secret_encrypted').notNull(),
+    passkeyEncrypted: (0, pg_core_1.text)('passkey_encrypted').notNull(),
+    shortcode: (0, pg_core_1.text)('shortcode').notNull(),
+    callbackBaseUrl: (0, pg_core_1.text)('callback_base_url').notNull(),
+    updatedAt: (0, pg_core_1.timestamp)('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+/**
+ * H19 (audit 1): membership and visitor numbers must never be derived
+ * from a COUNT of current rows — converting a visitor lowers the count
+ * and the next number is reused (unique-violation loop). One atomic
+ * counter row per tenant.
+ */
+exports.tenantMembershipCounters = (0, pg_core_1.pgTable)('tenant_membership_counters', {
+    tenantId: (0, pg_core_1.uuid)('tenant_id')
+        .primaryKey()
+        .references(() => exports.tenants.id, { onDelete: 'cascade' }),
+    lastMemberNumber: (0, pg_core_1.integer)('last_member_number').notNull().default(0),
+    lastVisitorNumber: (0, pg_core_1.integer)('last_visitor_number').notNull().default(0),
+});

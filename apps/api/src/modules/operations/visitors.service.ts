@@ -1,5 +1,5 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, count, desc, eq, sql } from 'drizzle-orm';
+import { and, count, desc, eq, isNull, or, sql } from 'drizzle-orm';
 import {
   type Db,
   followupActivities,
@@ -8,6 +8,7 @@ import {
   visitorFollowups,
   visitorRecords,
   services,
+  tenantMembershipCounters,
 } from '@church-connect/database';
 import { DB } from '../../common/tokens';
 import { pageBounds } from '@church-connect/validation';
@@ -18,7 +19,13 @@ export class VisitorsService {
   constructor(@Inject(DB) private readonly db: Db) {}
 
   /** Visitors with their latest visit and open follow-up state. */
-  async list(tenantId: string, userId: string, query: { page: number; pageSize: number }) {
+  async list(
+    tenantId: string,
+    userId: string,
+    query: { page: number; pageSize: number },
+    /** H5: the actor's own branch scope, when their role is branch-bound. */
+    actorBranchId?: string,
+  ) {
     return runAsTenant(this.db, tenantId, async (tx) => {
       const { limit, offset } = pageBounds(query);
       const rows = await tx
@@ -34,7 +41,14 @@ export class VisitorsService {
           pendingFollowup: sql<number>`(SELECT count(*)::int FROM visitor_followups vf WHERE vf.visitor_member_id = members.id AND vf.status = 'pending')`,
         })
         .from(members)
-        .where(and(eq(members.tenantId, tenantId), eq(members.status, 'visitor')))
+        // H5: branch-scoped actors see their own branch plus unassigned.
+        .where(
+          and(
+            eq(members.tenantId, tenantId),
+            eq(members.status, 'visitor'),
+            ...(actorBranchId ? [or(eq(members.branchId, actorBranchId), isNull(members.branchId))] : []),
+          ),
+        )
         .orderBy(desc(members.createdAt))
         .limit(limit)
         .offset(offset);
@@ -191,12 +205,21 @@ export class VisitorsService {
 }
 
 async function nextVisitorNumber(tx: Parameters<Parameters<typeof runAsTenant>[2]>[0], tenantId: string): Promise<string> {
-  const { count: countFn } = await import('drizzle-orm');
-  const [row] = await tx
-    .select({ value: countFn() })
-    .from(members)
-    .where(and(eq(members.tenantId, tenantId), eq(members.status, 'visitor')));
-  return `CC-V${String(Number(row?.value ?? 0) + 1).padStart(4, '0')}`;
+  // H19 (audit 1): numbers must never come from a COUNT of current rows —
+  // converting a visitor lowers the count and the next number is REUSED
+  // (a unique-violation loop that permanently breaks registration). The
+  // counter row is bumped ATOMICALLY (INSERT … ON CONFLICT UPDATE).
+  const { sql } = await import('drizzle-orm');
+  const [counter] = await tx
+    .insert(tenantMembershipCounters)
+    .values({ tenantId, lastVisitorNumber: 1 })
+    .onConflictDoUpdate({
+      target: tenantMembershipCounters.tenantId,
+      set: { lastVisitorNumber: sql`${tenantMembershipCounters.lastVisitorNumber} + 1` },
+    })
+    .returning({ n: tenantMembershipCounters.lastVisitorNumber });
+  const n = counter?.n ?? 1;
+  return `CC-V${String(n).padStart(4, '0')}`;
 }
 
 function addDays(dateStr: string, days: number): string {

@@ -117,6 +117,11 @@ export function authed(app: INestApplication, session: Session) {
         .post(url)
         .set('Authorization', `Bearer ${session.accessToken}`)
         .send((body ?? {}) as object),
+    put: (url: string, body?: unknown) =>
+      request(app.getHttpServer())
+        .put(url)
+        .set('Authorization', `Bearer ${session.accessToken}`)
+        .send((body ?? {}) as object),
     patch: (url: string, body?: unknown) =>
       request(app.getHttpServer())
         .patch(url)

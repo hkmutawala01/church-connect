@@ -1,4 +1,4 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import {
   type Db,
@@ -14,6 +14,7 @@ import {
 } from '@church-connect/database';
 import { DB } from '../../common/tokens';
 import { decryptContent, encryptContent } from '@church-connect/auth';
+import { accountByCode, firstAccountOfType, postSimpleEntry } from '../finance/donation-ledger';
 import { toMinorUnits, fromMinorUnits } from '@church-connect/validation';
 
 /**
@@ -340,15 +341,63 @@ export class CareService {
     }, userId);
   }
 
-  /** Disbursement requires the separate welfare:approve permission. */
+  /**
+   * H15 (audit 1): welfare disbursements are CHECKED, LEDGERED and
+   * attributable.
+   *  - the case must be ACTIVE (open/in_progress) — not resolved or closed;
+   *  - cumulative disbursements never exceed the case's requested amount;
+   *  - the disburser is resolved from the signed-in user (the old
+   *    client-supplied approvedByMemberId is gone);
+   *  - every disbursement posts a balanced ledger entry (debit the welfare
+   *    expense account 5020, credit cash) — the money is visible in the books.
+   */
   async disburseWelfare(
     tenantId: string,
     userId: string,
     caseId: string,
-    input: { amount: string; method?: string; approvedByMemberId?: string; notes?: string },
+    input: { amount: string; method?: string; notes?: string },
   ) {
     const amount = fromMinorUnits(toMinorUnits(input.amount));
     return runAsTenant(this.db, tenantId, async (tx) => {
+      const [actorMember] = await tx
+        .select({ id: members.id })
+        .from(members)
+        .where(and(eq(members.tenantId, tenantId), eq(members.userId, userId)))
+        .limit(1);
+
+      const [welfareCase] = await tx
+        .select({ id: welfareCases.id, status: welfareCases.status, requestedAmount: welfareCases.requestedAmount })
+        .from(welfareCases)
+        .where(and(eq(welfareCases.id, caseId), eq(welfareCases.tenantId, tenantId)))
+        .limit(1)
+        .for('update');
+      if (!welfareCase) throw new NotFoundException('Welfare case not found.');
+      if (welfareCase.status === 'resolved' || welfareCase.status === 'closed') {
+        throw new ConflictException(
+          `This welfare case is ${welfareCase.status} — disbursements require an active case.`,
+        );
+      }
+
+      const alreadyRow = await tx
+        .select({ total: sql<string>`coalesce(sum(${welfareDisbursements.amount}), 0)` })
+        .from(welfareDisbursements)
+        .where(and(eq(welfareDisbursements.tenantId, tenantId), eq(welfareDisbursements.caseId, caseId)));
+      const already = toMinorUnits(alreadyRow[0]?.total ?? '0');
+      const limit = welfareCase.requestedAmount ? toMinorUnits(welfareCase.requestedAmount) : null;
+      if (limit !== null && already + toMinorUnits(amount) > limit) {
+        throw new BadRequestException(
+          `Disbursement rejected: the case requested ${fromMinorUnits(limit)}, and ${fromMinorUnits(already)} has already been disbursed.`,
+        );
+      }
+
+      const debit = await firstAccountOfType(tx, tenantId, 'expense', '5020');
+      const credit = await accountByCode(tx, tenantId, '1000');
+      if (!debit || !credit) {
+        throw new BadRequestException(
+          'The chart of accounts needs the welfare expense account (5020) and cash (1000) before disbursements can be posted.',
+        );
+      }
+
       const [created] = await tx
         .insert(welfareDisbursements)
         .values({
@@ -356,11 +405,23 @@ export class CareService {
           caseId,
           amount,
           method: input.method ?? 'cash',
-          approvedByMemberId: input.approvedByMemberId ?? null,
+          approvedByMemberId: actorMember?.id ?? null,
           approvedAt: new Date(),
           notes: input.notes,
         })
         .returning();
+
+      await postSimpleEntry(tx, {
+        tenantId,
+        reference: 'WELFARE',
+        description: `Welfare disbursement — case ${caseId}`,
+        entryDate: new Date().toISOString().slice(0, 10),
+        debitAccountId: debit.id,
+        creditAccountId: credit.id,
+        amount,
+        debitMemo: 'Welfare disbursement',
+        creditMemo: input.method ?? 'cash',
+      });
       await tx
         .update(welfareCases)
         .set({ status: 'assisted' })
