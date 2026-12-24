@@ -19,17 +19,23 @@ let owner: Pool;
 
 beforeAll(async () => {
   admin = new Pool({ connectionString: ADMIN_URL, max: 1 });
+  // Pool-level error listeners: a connection terminated by the scratch-DB
+  // drop below must never surface as an unhandled error.
+  admin.on('error', () => undefined);
   await admin.query(`DROP DATABASE IF EXISTS ${SCRATCH_DB} WITH (FORCE)`);
   await admin.query(`CREATE DATABASE ${SCRATCH_DB}`);
   // The production first-boot path: migrations + policies + role sync, NO seed.
   await applyMigrations(OWNER_URL, APP_URL);
   owner = new Pool({ connectionString: OWNER_URL, max: 1 });
+  owner.on('error', () => undefined);
 });
 
 afterAll(async () => {
   await owner?.end();
   if (admin) {
-    await admin.query(`DROP DATABASE IF EXISTS ${SCRATCH_DB} WITH (FORCE)`);
+    // Give the pool a beat to close idle scratch connections, then drop.
+    await new Promise((r) => setTimeout(r, 250));
+    await admin.query(`DROP DATABASE IF EXISTS ${SCRATCH_DB} WITH (FORCE)`).catch(() => undefined);
     await admin.end();
   }
 });
