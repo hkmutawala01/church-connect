@@ -101,21 +101,18 @@ export class MpesaService {
    * accept money traffic. Previously production silently fell back to
    * simulated mode — in which the callback IS the trusted confirmation —
    * so a forged callback could complete a gift. Refuse instead.
-   * MPESA_ALLOW_SIMULATED=explicitly-acknowledged-simulation is the
-   * documented escape hatch for staging environments.
+   * Simulation is never an acceptable production money path; no environment
+   * override may enable it there.
    */
   private async assertMoneySafe(tenantId?: string): Promise<void> {
     if (tenantId && (await this.clientFor(tenantId))) return;
     if (!tenantId && this.liveClient) return;
-    if (
-      process.env.NODE_ENV === 'production' &&
-      process.env.MPESA_ALLOW_SIMULATED !== 'explicitly-acknowledged-simulation'
-    ) {
+    if (process.env.NODE_ENV === 'production') {
       throw new ServiceUnavailableException(
         'M-Pesa is not configured on this deployment (no Daraja credentials). ' +
           'Money operations are refused rather than running in simulated mode, ' +
           'where a forged callback could complete a gift. Configure MPESA_SHORTCODE / ' +
-          'MPESA_PASSKEY / MPESA_ENV, or set MPESA_ALLOW_SIMULATED=explicitly-acknowledged-simulation on a staging system.',
+          'MPESA_PASSKEY / MPESA_ENV. Simulated payments are disabled in production.',
       );
     }
   }
@@ -685,6 +682,7 @@ export class MpesaService {
    * and completes when Safaricom's reversal RESULT callback confirms.
    */
   async requestReversal(tenantId: string, userId: string, paymentId: string, input: { reason: string }) {
+    await this.assertMoneySafe(tenantId);
     const payment = await runAsTenant(this.db, tenantId, async (tx) => {
       const [row] = await tx
         .select({
@@ -824,6 +822,7 @@ export class MpesaService {
    * reaches this handler: it completes reversals directly, by construction.)
    */
   async handleReversalResult(tenantId: string, rawBody: unknown): Promise<{ ResultCode: number; ResultDesc: string }> {
+    await this.assertMoneySafe(tenantId);
     const result = (rawBody as { Result?: Record<string, unknown> })?.Result;
     const resultCode = Number(result?.ResultCode ?? 1);
     const resultDesc = String(result?.ResultDesc ?? '');
@@ -901,6 +900,7 @@ export class MpesaService {
 
   /** Safaricom queue-timeout callback for reversals: acknowledge and hold. */
   async handleReversalTimeout(tenantId: string, rawBody: unknown): Promise<{ ResultCode: number; ResultDesc: string }> {
+    await this.assertMoneySafe(tenantId);
     const result = (rawBody as { Result?: Record<string, unknown> })?.Result;
     await this.audit.record({
       action: 'payments.mpesa.reversal_timeout',

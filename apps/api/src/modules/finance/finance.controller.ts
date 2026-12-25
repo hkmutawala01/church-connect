@@ -68,7 +68,16 @@ export class GivingController {
     @CurrentContext() ctx: TenantRequestContext,
     @Body(new ZodValidationPipe(fundCreateSchema)) body: Record<string, unknown>,
   ) {
-    return this.givingService.createFund(ctx.tenantId!, ctx.userId, body as never);
+    const result = await this.givingService.createFund(ctx.tenantId!, ctx.userId, body as never);
+    await this.audit.record({
+      action: 'giving.fund_created',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'fund',
+      resourceId: result.id,
+      metadata: { name: result.name, isRestricted: result.isRestricted },
+    });
+    return result;
   }
 
   @Get('donations')
@@ -118,7 +127,16 @@ export class GivingController {
     @CurrentContext() ctx: TenantRequestContext,
     @Body(new ZodValidationPipe(pledgeCreateSchema)) body: Record<string, unknown>,
   ) {
-    return this.givingService.createPledge(ctx.tenantId!, ctx.userId, body as never);
+    const result = await this.givingService.createPledge(ctx.tenantId!, ctx.userId, body as never);
+    await this.audit.record({
+      action: 'giving.pledge_created',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'pledge',
+      resourceId: result.id,
+      metadata: { fundId: result.fundId, memberId: result.memberId, amount: result.amount },
+    });
+    return result;
   }
 }
 
@@ -146,7 +164,16 @@ export class AccountingController {
     @CurrentContext() ctx: TenantRequestContext,
     @Body(new ZodValidationPipe(accountCreateSchema)) body: Record<string, unknown>,
   ) {
-    return this.accountingService.createAccount(ctx.tenantId!, ctx.userId, body as never);
+    const result = await this.accountingService.createAccount(ctx.tenantId!, ctx.userId, body as never);
+    await this.audit.record({
+      action: 'finance.account_created',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'account',
+      resourceId: result.id,
+      metadata: { code: result.code, name: result.name, type: result.type },
+    });
+    return result;
   }
 
   @Get('trial-balance')
@@ -179,7 +206,19 @@ export class AccountingController {
     @CurrentContext() ctx: TenantRequestContext,
     @Body(new ZodValidationPipe(journalCreateSchema)) body: Record<string, unknown>,
   ) {
-    return this.accountingService.createJournalEntry(ctx.tenantId!, ctx.userId, body as never);
+    const result = await this.accountingService.createJournalEntry(ctx.tenantId!, ctx.userId, body as never);
+    await this.audit.record({
+      action: 'finance.journal_created',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'journal_entry',
+      resourceId: result.id,
+      metadata: {
+        reference: result.reference ?? null,
+        lineCount: Number((body as { lines?: unknown[] }).lines?.length ?? 0),
+      },
+    });
+    return result;
   }
 
   @Post('journal/:id/post')
@@ -280,7 +319,16 @@ export class AccountingController {
     @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(expenseDecisionSchema)) body: { decision: 'approved' | 'rejected' | 'paid' },
   ) {
-    return this.accountingService.decideExpense(ctx.tenantId!, ctx.userId, id, body.decision);
+    const result = await this.accountingService.decideExpense(ctx.tenantId!, ctx.userId, id, body.decision);
+    await this.audit.record({
+      action: 'finance.expense_decided',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'expense',
+      resourceId: id,
+      metadata: { decision: body.decision, resultingStatus: result.status },
+    });
+    return result;
   }
 
   @Get('bank')
@@ -295,7 +343,16 @@ export class AccountingController {
     @CurrentContext() ctx: TenantRequestContext,
     @Body(new ZodValidationPipe(bankTransactionCreateSchema)) body: Record<string, unknown>,
   ) {
-    return this.accountingService.addBankTransaction(ctx.tenantId!, ctx.userId, body as never);
+    const result = await this.accountingService.addBankTransaction(ctx.tenantId!, ctx.userId, body as never);
+    await this.audit.record({
+      action: 'finance.bank_transaction_recorded',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'bank_transaction',
+      resourceId: result.id,
+      metadata: { bankAccountId: result.bankAccountId, direction: result.direction, amount: result.amount },
+    });
+    return result;
   }
 
   @Patch('bank/transactions/:id/reconcile')
@@ -305,6 +362,15 @@ export class AccountingController {
     @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(bankReconcileSchema)) body: { reconciled: boolean },
   ) {
-    return this.accountingService.reconcileTransaction(ctx.tenantId!, ctx.userId, id, body.reconciled);
+    const result = await this.accountingService.reconcileTransaction(ctx.tenantId!, ctx.userId, id, body.reconciled);
+    await this.audit.record({
+      action: 'finance.bank_transaction_reconciled',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'bank_transaction',
+      resourceId: id,
+      metadata: { reconciled: result.reconciled },
+    });
+    return result;
   }
 }

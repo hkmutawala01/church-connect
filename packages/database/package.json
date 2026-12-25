@@ -14,6 +14,7 @@
     "generate": "drizzle-kit generate",
     "migrate": "tsx scripts/migrate.ts",
     "seed": "tsx scripts/seed.ts",
+    "rotate-encryption-key": "tsx scripts/rotate-encryption-key.ts",
     "reset": "tsx scripts/reset.ts",
     "db:verify-fresh": "tsx scripts/verify-fresh-install.ts",
     "verify:restricted-owner": "tsx scripts/verify-restricted-owner.ts"

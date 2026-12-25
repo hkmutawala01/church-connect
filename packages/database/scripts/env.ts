@@ -33,7 +33,7 @@ function findUp(start: string, marker: string): string {
 export const PACKAGE_ROOT = findUp(__dirname, 'drizzle');
 export const REPO_ROOT = findUp(PACKAGE_ROOT, 'pnpm-workspace.yaml');
 
-export function loadEnv(): void {
+export function loadEnv(options: { developmentDefaults?: boolean } = {}): void {
   const envPath = path.join(REPO_ROOT, '.env');
   if (fs.existsSync(envPath)) {
     for (const line of fs.readFileSync(envPath, 'utf8').split('\n')) {
@@ -46,6 +46,7 @@ export function loadEnv(): void {
       if (!(key in process.env)) process.env[key] = value;
     }
   }
+  if (options.developmentDefaults === false) return;
   // Development defaults (embedded PostgreSQL via `pnpm db:up`).
   process.env.NODE_ENV ??= 'development';
   process.env.DATABASE_URL ??= 'postgres://church_app:church_app@127.0.0.1:5160/church_connect';

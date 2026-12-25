@@ -53,6 +53,7 @@ import {
 import { permissions as permKeys, rolePermissions as rolePermJoin, roles as rolesTable } from '@church-connect/database';
 import { DB } from '../../common/tokens';
 import { AuditService } from '../../common/audit.service';
+import { withPasswordHashSlot } from '../../common/password-hash-gate';
 import { MailService, staffInviteMessage } from '../../common/mail.service';
 
 /** Invitation lifetime: one week (audit round 3, C8). */
@@ -375,7 +376,7 @@ export class StaffService {
         })
         .where(eq(userProfiles.userId, userRow.id));
     } else {
-      const passwordHash = await hashPassword(input.password);
+      const passwordHash = await withPasswordHashSlot(() => hashPassword(input.password));
       const [created] = await this.db
         .insert(users)
         .values({
@@ -951,7 +952,7 @@ export class StaffService {
             email: `deleted-${request.userId}@invalid.example`,
             phone: null,
             emailVerifiedAt: null,
-            passwordHash: await hashPassword(generateOpaqueToken(48)),
+            passwordHash: await withPasswordHashSlot(() => hashPassword(generateOpaqueToken(48))),
             mfaSecret: null,
             mfaEnabledAt: null,
             status: 'deactivated',

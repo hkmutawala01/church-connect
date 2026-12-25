@@ -271,7 +271,6 @@ export class MeService {
       );
     }
     return this.mpesa.initiate(tenantId, userId, {
-      memberId,
       fundId: input.fundId,
       amount: input.amount,
       phone: input.phone ?? '',

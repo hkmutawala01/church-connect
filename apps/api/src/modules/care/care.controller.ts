@@ -142,7 +142,16 @@ export class PrayerController {
     @CurrentContext() ctx: TenantRequestContext,
     @Body(new ZodValidationPipe(prayerCreateSchema)) body: Record<string, unknown>,
   ) {
-    return this.careService.createPrayer(ctx.tenantId!, ctx.userId, body as never);
+    const result = await this.careService.createPrayer(ctx.tenantId!, ctx.userId, body as never);
+    await this.audit.record({
+      action: 'care.prayer_created',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'prayer_request',
+      resourceId: result.id,
+      metadata: { visibility: result.visibility, isAnonymous: result.isAnonymous },
+    });
+    return result;
   }
 
   @Patch(':id')
@@ -152,7 +161,16 @@ export class PrayerController {
     @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(prayerPatchSchema)) body: Record<string, unknown>,
   ) {
-    return this.careService.updatePrayer(ctx.tenantId!, ctx.userId, id, body as never);
+    const result = await this.careService.updatePrayer(ctx.tenantId!, ctx.userId, id, body as never);
+    await this.audit.record({
+      action: 'care.prayer_updated',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'prayer_request',
+      resourceId: id,
+      metadata: { changedFields: Object.keys(body), status: result.status },
+    });
+    return result;
   }
 }
 
@@ -223,7 +241,22 @@ export class PastoralController {
     @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(caseNoteSchema)) body: { content: string; authorMemberId?: string },
   ) {
-    return this.careService.addCaseNote(ctx.tenantId!, ctx.userId, id, body.content, body.authorMemberId);
+    const result = await this.careService.addCaseNote(
+      ctx.tenantId!,
+      ctx.userId,
+      id,
+      body.content,
+      body.authorMemberId,
+    );
+    await this.audit.record({
+      action: 'care.case_note_added',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'pastoral_case_note',
+      resourceId: result.id,
+      metadata: { caseId: id },
+    });
+    return result;
   }
 
   @Get('visits')
@@ -238,7 +271,20 @@ export class PastoralController {
     @CurrentContext() ctx: TenantRequestContext,
     @Body(new ZodValidationPipe(visitSchema)) body: Record<string, unknown>,
   ) {
-    return this.careService.scheduleVisit(ctx.tenantId!, ctx.userId, body as never);
+    const result = await this.careService.scheduleVisit(ctx.tenantId!, ctx.userId, body as never);
+    await this.audit.record({
+      action: 'care.visit_scheduled',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'pastoral_visit',
+      resourceId: result.id,
+      metadata: {
+        caseId: result.caseId ?? null,
+        memberId: result.memberId,
+        visitType: result.visitType,
+      },
+    });
+    return result;
   }
 
   @Patch('visits/:id/complete')
@@ -248,7 +294,15 @@ export class PastoralController {
     @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(visitCompleteSchema)) body: { notes?: string },
   ) {
-    return this.careService.completeVisit(ctx.tenantId!, ctx.userId, id, body?.notes);
+    const result = await this.careService.completeVisit(ctx.tenantId!, ctx.userId, id, body?.notes);
+    await this.audit.record({
+      action: 'care.visit_completed',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'pastoral_visit',
+      resourceId: id,
+    });
+    return result;
   }
 }
 
@@ -269,7 +323,16 @@ export class WelfareController {
     @CurrentContext() ctx: TenantRequestContext,
     @Body(new ZodValidationPipe(welfareCaseSchema)) body: Record<string, unknown>,
   ) {
-    return this.careService.createWelfareCase(ctx.tenantId!, ctx.userId, body as never);
+    const result = await this.careService.createWelfareCase(ctx.tenantId!, ctx.userId, body as never);
+    await this.audit.record({
+      action: 'welfare.case_created',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'welfare_case',
+      resourceId: result.id,
+      metadata: { caseType: result.caseType, requestedAmount: result.requestedAmount ?? null },
+    });
+    return result;
   }
 
   @Post(':id/assessments')
@@ -279,7 +342,16 @@ export class WelfareController {
     @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(welfareAssessmentSchema)) body: { needsLevel: string; notes?: string; assessorMemberId?: string },
   ) {
-    return this.careService.assessWelfare(ctx.tenantId!, ctx.userId, id, body);
+    const result = await this.careService.assessWelfare(ctx.tenantId!, ctx.userId, id, body);
+    await this.audit.record({
+      action: 'welfare.case_assessed',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'welfare_assessment',
+      resourceId: result.id,
+      metadata: { caseId: id, needsLevel: result.needsLevel },
+    });
+    return result;
   }
 
   /** Requires the separate welfare:approve permission. */
@@ -309,6 +381,7 @@ export class ChildrenController {
   constructor(
     private readonly childrenService: ChildrenService,
     private readonly careService: CareService,
+    private readonly audit: AuditService,
   ) {}
 
   @Get()
@@ -341,7 +414,15 @@ export class ChildrenController {
     @CurrentContext() ctx: TenantRequestContext,
     @Body(new ZodValidationPipe(childCreateSchema)) body: Record<string, unknown>,
   ) {
-    return this.childrenService.createChild(ctx.tenantId!, ctx.userId, body as never);
+    const result = await this.childrenService.createChild(ctx.tenantId!, ctx.userId, body as never);
+    await this.audit.record({
+      action: 'children.child_created',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'child',
+      resourceId: result.id,
+    });
+    return result;
   }
 
   @Post('checkins')
@@ -397,14 +478,32 @@ export class ChildrenController {
     @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
     @Body(new ZodValidationPipe(pickupCreateSchema)) body: { pickupMemberId?: string; fullName?: string; phone?: string },
   ) {
-    return this.childrenService.addPickup(ctx.tenantId!, ctx.userId, id, body);
+    const result = await this.childrenService.addPickup(ctx.tenantId!, ctx.userId, id, body);
+    await this.audit.record({
+      action: 'children.pickup_authorized',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'authorized_pickup',
+      resourceId: result.id,
+      metadata: { childId: id, linkedToMember: Boolean(body.pickupMemberId) },
+    });
+    return result;
   }
 
   /** Mark an authorized pickup as identity-verified. */
   @Patch('pickups/:id/verify')
   @RequirePermissions('children:write')
   async verifyPickup(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
-    return this.childrenService.verifyPickup(ctx.tenantId!, ctx.userId, id);
+    const result = await this.childrenService.verifyPickup(ctx.tenantId!, ctx.userId, id);
+    await this.audit.record({
+      action: 'children.pickup_verified',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'authorized_pickup',
+      resourceId: id,
+      metadata: { verificationStatus: result.verificationStatus },
+    });
+    return result;
   }
 
   /** Safeguarding incidents — separate safeguarding permission. */
@@ -420,6 +519,18 @@ export class ChildrenController {
     @CurrentContext() ctx: TenantRequestContext,
     @Body(new ZodValidationPipe(incidentCreateSchema)) body: Record<string, unknown>,
   ) {
-    return this.childrenService.createIncident(ctx.tenantId!, ctx.userId, body as never);
+    const result = await this.childrenService.createIncident(ctx.tenantId!, ctx.userId, body as never);
+    await this.audit.record({
+      action: 'safeguarding.incident_created',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'safeguarding_incident',
+      resourceId: result.id,
+      metadata: {
+        childId: typeof body.childId === 'string' ? body.childId : null,
+        severity: typeof body.severity === 'string' ? body.severity : 'medium',
+      },
+    });
+    return result;
   }
 }

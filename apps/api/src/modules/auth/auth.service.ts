@@ -55,33 +55,11 @@ import type {
 import { DB } from '../../common/tokens';
 import { AuditService } from '../../common/audit.service';
 import { MailService, passwordResetMessage, verifyEmailMessage } from '../../common/mail.service';
+import { withPasswordHashSlot } from '../../common/password-hash-gate';
 
 interface IssuedTokens {
   tokens: AuthTokens;
   sessionId: string;
-}
-
-/**
- * Audit round 4, N11: scrypt at N=2^17 needs ~128 MiB per call. This in-
- * process gate bounds CONCURRENT hashing to 2 (≈256 MiB) so a burst of
- * logins queues briefly instead of crashing into the pod memory limit;
- * k8s headroom is raised to 1Gi for the rest of the heap.
- */
-const HASH_CONCURRENCY = 2;
-let hashSlotsInUse = 0;
-const hashWaiters: Array<() => void> = [];
-
-async function withHashSlot<T>(fn: () => Promise<T>): Promise<T> {
-  if (hashSlotsInUse >= HASH_CONCURRENCY) {
-    await new Promise<void>((resolve) => hashWaiters.push(resolve));
-  }
-  hashSlotsInUse += 1;
-  try {
-    return await fn();
-  } finally {
-    hashSlotsInUse -= 1;
-    hashWaiters.shift()?.();
-  }
 }
 
 /**
@@ -124,7 +102,7 @@ export class AuthService {
   }
 
   private async hashGate<T>(fn: () => Promise<T>): Promise<T> {
-    return withHashSlot(fn);
+    return withPasswordHashSlot(fn);
   }
 
   private lockedResponse(lockedUntil: Date): HttpException {

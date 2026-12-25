@@ -103,6 +103,14 @@ async function truncateAll(db: Db) {
 }
 
 export async function runSeed(db: Db): Promise<SeedResult> {
+  // Keep the destructive guard at the exported entry point too. Callers can
+  // import runSeed directly and must not be able to bypass the CLI check.
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      'Refusing to seed: NODE_ENV=production. The seed truncates all data and plants demo accounts. ' +
+        'Use onboard-tenant for real churches.',
+    );
+  }
   await truncateAll(db);
 
   // ── 1. Permission catalog ────────────────────────────────────────────────

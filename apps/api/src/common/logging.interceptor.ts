@@ -2,17 +2,17 @@ import { type CallHandler, type ExecutionContext, Injectable, type NestIntercept
 import type { Request, Response } from 'express';
 import { type Observable, tap } from 'rxjs';
 import { MetricsService } from './metrics.service';
+import { markRequestMetricsRecorded } from './request-metrics';
 
 /**
  * Structured request logging (method, path, status, duration) + Prometheus
  * instrumentation.
  *
- * Audit round 4 (monitoring): counters are recorded on the response
- * 'finish' event so FAILED requests (4xx/5xx thrown by guards, filters and
- * crashed handlers) are counted too — the previous tap-only version never
- * saw them, which made the error-ratio alert impossible to satisfy. The
- * duration buckets are cumulative (a request is counted in EVERY bucket
- * it fits), which is what Prometheus histograms require.
+ * Successful responses are counted on 'finish'; AllExceptionsFilter counts
+ * rejected requests, including guard refusals, and marks them so this hook
+ * cannot count them again. The duration buckets are cumulative (a request
+ * is counted in EVERY bucket it fits), which is what Prometheus histograms
+ * require.
  */
 @Injectable()
 export class LoggingInterceptor implements NestInterceptor {
@@ -30,7 +30,9 @@ export class LoggingInterceptor implements NestInterceptor {
     // status code.
     res.on('finish', () => {
       const duration = Date.now() - start;
-      this.metrics?.recordRequest(req.method, res.statusCode, duration);
+      if (this.metrics && markRequestMetricsRecorded(req)) {
+        this.metrics?.recordRequest(req.method, res.statusCode, duration);
+      }
       if (req.path === '/v1/health' || req.path === '/v1/metrics') return;
       this.logger.log(`${req.method} ${req.originalUrl} ${res.statusCode} ${duration}ms`);
     });

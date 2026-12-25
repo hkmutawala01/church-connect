@@ -9,6 +9,7 @@ import {
 import type { Request, Response } from 'express';
 import { ZodError } from 'zod';
 import type { MetricsService } from './metrics.service';
+import { markRequestMetricsRecorded } from './request-metrics';
 
 interface PgError {
   code?: string;
@@ -26,10 +27,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
   private readonly logger = new Logger('api');
 
   /**
-   * Audit round 5 (monitoring): requests refused by guards/pipes never
-   * reach the logging interceptor, so they were absent from
-   * http_requests_total. The filter is the last line before the response —
-   * it counts EVERY rejected request, so the error-ratio alert sees them.
+   * Guard refusals happen before the interceptor runs. Count each rejected
+   * request here and mark it so the interceptor's finish hook cannot count
+   * controller/pipeline errors a second time.
    */
   constructor(private readonly metrics?: MetricsService) {}
 
@@ -42,8 +42,12 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const response = ctx.getResponse<Response>();
     const request = ctx.getRequest<Request>();
 
+    // Controller exceptions also trigger the response finish hook. Mark this
+    // response here so the same rejected request is not counted twice.
+    const shouldCount = this.metrics ? markRequestMetricsRecorded(request) : false;
+
     if (exception instanceof ZodError) {
-      this.count(request.method, HttpStatus.BAD_REQUEST);
+      if (shouldCount) this.count(request.method, HttpStatus.BAD_REQUEST);
       response.status(HttpStatus.BAD_REQUEST).json({
         error: {
           code: 'VALIDATION_ERROR',
@@ -56,7 +60,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
     if (exception instanceof HttpException) {
       const status = exception.getStatus();
-      this.count(request.method, status);
+      if (shouldCount) this.count(request.method, status);
       const body = exception.getResponse();
       const payload =
         typeof body === 'string'
@@ -74,7 +78,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
     const pg = exception as PgError;
     if (pg?.code === '23505') {
-      this.count(request.method, HttpStatus.CONFLICT);
+      if (shouldCount) this.count(request.method, HttpStatus.CONFLICT);
       const constraint = pg.constraint ?? '';
       response.status(HttpStatus.CONFLICT).json({
         error: {
@@ -85,7 +89,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
       return;
     }
     if (pg?.code === '42501') {
-      this.count(request.method, HttpStatus.CONFLICT);
+      if (shouldCount) this.count(request.method, HttpStatus.FORBIDDEN);
       response.status(HttpStatus.FORBIDDEN).json({
         error: {
           code: 'ROW_LEVEL_SECURITY',
@@ -95,7 +99,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
       return;
     }
     if (pg?.code === '23503') {
-      this.count(request.method, HttpStatus.CONFLICT);
+      if (shouldCount) this.count(request.method, HttpStatus.CONFLICT);
       response.status(HttpStatus.CONFLICT).json({
         error: {
           code: 'INVALID_REFERENCE',
@@ -105,7 +109,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
       return;
     }
 
-    this.count(request.method, HttpStatus.INTERNAL_SERVER_ERROR);
+    if (shouldCount) this.count(request.method, HttpStatus.INTERNAL_SERVER_ERROR);
     this.logger.error(
       `Unhandled error: ${exception instanceof Error ? exception.stack : String(exception)}`,
     );

@@ -239,8 +239,13 @@ left "open by design" were still open, and are now closed here:
   `initiated`.
 - **M10 — key versioning/rotation.** `ENCRYPTION_KEY_V2` seals new
   confidential payloads with a versioned, scrypt-derived key (`v2:`
-  prefix); legacy payloads stay readable, and removing a needed key fails
-  loudly. Rotation is incremental (rows re-wrap on write).
+  prefix). Deploy the API with the new key, then run
+  `pnpm --filter @church-connect/database rotate-encryption-key` with
+  `DATABASE_OWNER_URL`, the old `ENCRYPTION_KEY`, and `ENCRYPTION_KEY_V2`.
+  The script re-wraps legacy MFA, pastoral, safeguarding and M-Pesa values
+  in batches, verifies no v1 rows remain, and is safe to rerun. Keep the old
+  key until it reports zero remaining payloads; backup files still use
+  `ENCRYPTION_KEY` and need their own retention/rotation plan.
 
 Also closed from the audits' remainders: CI gained a dependency audit
 (`pnpm audit --prod --audit-level high`) and the mobile app's typecheck;
@@ -336,8 +341,9 @@ drills pass):
 - N5 closed: the Safaricom allowlist moved to a dedicated callback-path
   Ingress; the main Ingress serves the web app and API normally.
 - C1 closed: without Daraja credentials production REFUSES money traffic
-  (initiate/callback/reconcile) instead of trusting simulated callbacks;
-  MPESA_ALLOW_SIMULATED is the documented staging escape hatch.
+  (initiate, callbacks, reconciliation and reversals) instead of trusting
+  simulated callbacks;
+  no environment flag can enable simulated money traffic in production.
 - C2 closed: KES STK prompts are whole shillings — the donation records
   the CHARGED amount, so prompt, callback and ledger agree.
 - N2 closed: journal re-dated to ≤ today, and migrate re-aligns recorded

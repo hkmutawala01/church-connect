@@ -10,9 +10,10 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync }
  * ENCRYPTION_KEY_V2 is set carry a `v2:` prefix and are sealed with a
  * stronger KDF (scrypt) for non-hex passphrases; everything written
  * before rotation (no prefix) keeps decrypting with the primary key.
- * Rotation is incremental: set ENCRYPTION_KEY_V2, restart, and rows re-wrap
- * to v2 as they are rewritten. Do NOT remove a key while v2-prefixed (or
- * legacy) rows exist — decryption names the missing key.
+ * Deploy ENCRYPTION_KEY_V2 before writes, then use the database
+ * rotate-encryption-key script to re-wrap existing v1 rows in batches. Do
+ * NOT remove a key while payloads that need it remain — decryption names
+ * the missing key.
  */
 
 /** Key derivation for ORIGINAL payloads (single SHA-256 — kept so existing
