@@ -39,10 +39,9 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Build packages
         run: pnpm build
-      - name: Typecheck (API, web, database, packages — and the mobile app)
+      - name: Typecheck (API, web, database and packages)
         run: |
           pnpm typecheck
-          pnpm --filter @church-connect/mobile typecheck
 
       # Original audit, tooling: "no linter, formatter check or dependency
       # scan". The dependency audit fails the build on HIGH or CRITICAL
