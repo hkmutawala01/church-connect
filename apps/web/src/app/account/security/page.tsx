@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation';
 import { getServerSession } from '@/lib/session';
 import { PageHeader } from '@church-connect/ui';
 import { MfaWizard } from './mfa-wizard';
+import { ChangePasswordCard } from './change-password-card';
 
 export const metadata = { title: 'Account security' };
 
@@ -22,9 +23,10 @@ export default async function AccountSecurityPage() {
         </a>
         <PageHeader
           title="Account security"
-          description={`Two-factor authentication for ${session.user.email}. Protects sign-in on the web portal and the mobile app.`}
+          description={`Password and two-factor authentication for ${session.user.email}. Protects sign-in on the web portal and the mobile app.`}
         />
         <MfaWizard />
+        <ChangePasswordCard />
       </main>
     </div>
   );

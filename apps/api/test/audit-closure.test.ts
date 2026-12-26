@@ -223,6 +223,13 @@ describe('audit closure — H14 expenses, H15 welfare, H19 numbering, H5 branch 
     expect((asPastor.body.items as unknown[]).length).toBeLessThan((asOwner.body.items as unknown[]).length);
   });
 
+  it('H5: a branch pastor can open their own /v1/me profile', async () => {
+    const pastor = await loginAs(app, 'pastor@hkm.example', tenants.hkm); // Ruai Branch role
+    const me = await authed(app, pastor).get('/v1/me');
+    expect(me.status).toBe(200);
+    expect(me.body.email).toBe('pastor@hkm.example');
+  });
+
   it('H9: staff can list and process data-subject requests (Kenya DPA)', async () => {
     const member = await loginAs(app, 'member@hkm.example', tenants.hkm);
     const admin = await loginAs(app, 'admin@hkm.example', tenants.hkm);
