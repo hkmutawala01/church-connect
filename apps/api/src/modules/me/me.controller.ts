@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, HttpCode, HttpException, Param, Patch, P
 import { ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
 import { uuidSchema } from '@church-connect/validation';
-import { CurrentContext } from '../../common/auth.decorators';
+import { BranchScoped, CurrentContext } from '../../common/auth.decorators';
 import type { TenantRequestContext } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
 import { PushService } from '../digital/push.service';
@@ -48,6 +48,7 @@ const deviceRegisterSchema = z.object({
  */
 @ApiTags('me')
 @Controller('me')
+@BranchScoped() // every query is limited to the caller's own records
 export class MeController {
   constructor(
     private readonly meService: MeService,

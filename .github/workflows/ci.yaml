@@ -51,7 +51,7 @@ jobs:
       # Re-audit: "there is still no lint setup" — the flat config now
       # gates every push (errors fatal; warnings tolerated at 100).
       - name: Lint
-        run: pnpm lint -- --max-warnings 100
+        run: pnpm lint --max-warnings 100
       - name: Apply migrations & policies
         run: pnpm db:migrate
       - name: Run tests (includes tenant-isolation suite)

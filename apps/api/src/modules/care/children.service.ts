@@ -241,7 +241,24 @@ export class ChildrenService {
     // commits CLEARS the hash, so a concurrent duplicate — even with the
     // same valid code — matches zero rows. Exactly one release wins; there
     // is no read-validate-write window to race through.
-    const release = await runAsTenant(this.db, tenantId, async (tx) => {
+    // Reserve one attempt BEFORE comparing the code, so parallel guesses
+    // cannot all be tested against the same counter value.
+    const reserved = await runAsTenant(this.db, tenantId, async (tx) =>
+      tx
+        .update(childCheckins)
+        .set({ pickupCodeAttempts: sql`${childCheckins.pickupCodeAttempts} + 1` })
+        .where(
+          and(
+            eq(childCheckins.id, checkinId),
+            eq(childCheckins.tenantId, tenantId),
+            isNull(childCheckins.checkedOutAt),
+            sql`${childCheckins.pickupCodeAttempts} < ${PICKUP_CODE_MAX_ATTEMPTS}`,
+          ),
+        )
+        .returning({ id: childCheckins.id }),
+    userId);
+
+    const release = reserved.length === 0 ? null : await runAsTenant(this.db, tenantId, async (tx) => {
       const [updated] = await tx
         .update(childCheckins)
         .set({
@@ -258,7 +275,6 @@ export class ChildrenService {
             eq(childCheckins.tenantId, tenantId),
             isNull(childCheckins.checkedOutAt),
             eq(childCheckins.pickupCodeHash, candidateHash),
-            sql`${childCheckins.pickupCodeAttempts} < ${PICKUP_CODE_MAX_ATTEMPTS}`,
             sql`(${childCheckins.pickupCodeExpiresAt} IS NULL OR ${childCheckins.pickupCodeExpiresAt} > now())`,
           ),
         )
@@ -310,28 +326,13 @@ export class ChildrenService {
           "Release requires the guardian's code, or the children:override emergency flow.",
       );
     }
-    if (state.pickupCodeAttempts >= PICKUP_CODE_MAX_ATTEMPTS) {
+    if (reserved.length === 0) {
       throw new ForbiddenException('Too many wrong pickup codes — this check-in is locked. Use the children:override emergency flow.');
     }
     if (state.pickupCodeExpiresAt && state.pickupCodeExpiresAt.getTime() < Date.now()) {
       throw new ForbiddenException('The pickup code has expired. Use the children:override emergency flow.');
     }
 
-    // Wrong code: count the attempt in its OWN committed transaction. The
-    // increment is bounded by the MAX in the WHERE clause, so however many
-    // wrong codes race in concurrently the counter can never exceed the
-    // ceiling (M13, audit round 5).
-    const incremented = await runAsTenant(this.db, tenantId, async (tx) => {
-      const rows = await tx
-        .update(childCheckins)
-        .set({ pickupCodeAttempts: sql`${childCheckins.pickupCodeAttempts} + 1` })
-        .where(and(eq(childCheckins.id, checkinId), sql`${childCheckins.pickupCodeAttempts} < ${PICKUP_CODE_MAX_ATTEMPTS}`))
-        .returning({ id: childCheckins.id });
-      return rows.length;
-    }, userId);
-    if (incremented === 0) {
-      throw new ForbiddenException('Too many wrong pickup codes — this check-in is locked. Use the children:override emergency flow.');
-    }
     throw new ForbiddenException('Wrong pickup code.');
   }
 

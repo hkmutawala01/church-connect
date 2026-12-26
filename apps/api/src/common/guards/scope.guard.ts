@@ -64,6 +64,12 @@ export class ScopeGuard implements CanActivate {
       if (permissionSet.size === 0) {
         throw new ForbiddenException('No platform role assigned to this account.');
       }
+      if (process.env.NODE_ENV === 'production' && !user.mfaVerified) {
+        throw new ForbiddenException({
+          code: 'MFA_ENROLLMENT_REQUIRED',
+          message: 'Platform accounts must enable multi-factor authentication and sign in again.',
+        });
+      }
       request.requestContext = { userId: user.id, platform: true, permissions: permissionSet };
       return true;
     }

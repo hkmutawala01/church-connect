@@ -3,7 +3,7 @@ import { ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { z } from 'zod';
 import { uuidSchema } from '@church-connect/validation';
-import { CurrentContext, Public, RequirePermissions } from '../../common/auth.decorators';
+import { BranchScoped, CurrentContext, Public, RequirePermissions } from '../../common/auth.decorators';
 import type { TenantRequestContext } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
 import { clientIpOf, RateLimitService } from '../../common/rate-limit.service';
@@ -54,6 +54,7 @@ export class PaymentsController {
 
   /** Member app: start an M-Pesa gift (STK push to the member's phone). */
   @HttpCode(202)
+  @BranchScoped()
   @Post('me/giving/mpesa')
   async initiate(
     @Req() req: Request,
@@ -75,6 +76,7 @@ export class PaymentsController {
   }
 
   /** Member app: poll an M-Pesa payment's status. */
+  @BranchScoped()
   @Get('me/giving/payments/:paymentId')
   async status(@CurrentContext() ctx: TenantRequestContext, @Param('paymentId', new ZodValidationPipe(uuidSchema)) paymentId: string) {
     return this.mpesaService.status(ctx.tenantId!, ctx.userId, paymentId);
