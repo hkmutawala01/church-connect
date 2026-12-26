@@ -167,6 +167,8 @@ exports.tenantMpesaSettings = (0, pg_core_1.pgTable)('tenant_mpesa_settings', {
     consumerKeyEncrypted: (0, pg_core_1.text)('consumer_key_encrypted').notNull(),
     consumerSecretEncrypted: (0, pg_core_1.text)('consumer_secret_encrypted').notNull(),
     passkeyEncrypted: (0, pg_core_1.text)('passkey_encrypted').notNull(),
+    initiatorNameEncrypted: (0, pg_core_1.text)('initiator_name_encrypted'),
+    securityCredentialEncrypted: (0, pg_core_1.text)('security_credential_encrypted'),
     shortcode: (0, pg_core_1.text)('shortcode').notNull(),
     callbackBaseUrl: (0, pg_core_1.text)('callback_base_url').notNull(),
     updatedAt: (0, pg_core_1.timestamp)('updated_at', { withTimezone: true }).notNull().defaultNow(),

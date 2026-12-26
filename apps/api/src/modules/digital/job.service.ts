@@ -96,6 +96,7 @@ export class JobService implements OnModuleInit, OnModuleDestroy {
 
   onModuleDestroy(): void {
     if (this.timer) clearInterval(this.timer);
+    if (this.pruneTimer) clearInterval(this.pruneTimer);
   }
 
   async enqueue(tenantId: string | null, queue: string, payload: Record<string, unknown>, runAt?: Date): Promise<string> {

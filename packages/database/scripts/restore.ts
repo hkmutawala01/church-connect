@@ -75,15 +75,8 @@ async function main() {
   const drillAppUrl = `postgres://church_app:${appUrl.password}@${adminUrl.host}/${restoreDb}`;
   process.env.DATABASE_OWNER_URL = `${adminUrl.protocol}//${adminUrl.username}:${adminUrl.password}@${adminUrl.host}/${restoreDb}`;
   process.env.DATABASE_URL = drillAppUrl;
-  const { applyMigrations, ensureRuntimeRole } = await import('./migrate');
-  const ownerPoolMod = await import('pg');
-  const bootstrapPool = new ownerPoolMod.Pool({ connectionString: process.env.DATABASE_OWNER_URL, max: 1 });
-  try {
-    await ensureRuntimeRole(bootstrapPool, drillAppUrl, 'create-only');
-  } finally {
-    await bootstrapPool.end();
-  }
-  await applyMigrations(process.env.DATABASE_OWNER_URL, drillAppUrl);
+  const { applyMigrations } = await import('./migrate');
+  await applyMigrations(process.env.DATABASE_OWNER_URL, drillAppUrl, 'create-only');
   console.log('[restore] schema + policies applied (role untouched — create-only bootstrap)');
 
   // 3. Insert rows. The schema contains legitimate FK cycles

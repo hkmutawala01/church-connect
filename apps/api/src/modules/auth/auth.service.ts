@@ -56,6 +56,11 @@ import { DB } from '../../common/tokens';
 import { AuditService } from '../../common/audit.service';
 import { MailService, passwordResetMessage, verifyEmailMessage } from '../../common/mail.service';
 import { withPasswordHashSlot } from '../../common/password-hash-gate';
+import {
+  clearFailedLogins,
+  countFailedLogin,
+  lockedResponse,
+} from '../../common/account-lockout';
 
 interface IssuedTokens {
   tokens: AuthTokens;
@@ -74,10 +79,6 @@ function DUMMY_HASH_PROMISE(): Promise<string> {
   return cachedDummyHash;
 }
 
-/** Account lockout policy (audit round 3, H6): after this many consecutive
- * wrong passwords the ACCOUNT locks, defeating attackers who rotate IPs. */
-const ACCOUNT_LOCKOUT_THRESHOLD = 5;
-const ACCOUNT_LOCKOUT_MINUTES = 15;
 /** Email-verification and password-reset token lifetimes. */
 const EMAIL_VERIFY_TTL_MS = 24 * 60 * 60 * 1000;
 const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000;
@@ -106,14 +107,7 @@ export class AuthService {
   }
 
   private lockedResponse(lockedUntil: Date): HttpException {
-    const minutes = Math.ceil((lockedUntil.getTime() - Date.now()) / 60000);
-    return new HttpException(
-      {
-        code: 'ACCOUNT_LOCKED',
-        message: `Too many failed sign-in attempts. This account is locked for ${minutes} more minute${minutes === 1 ? '' : 's'}.`,
-      },
-      HttpStatus.TOO_MANY_REQUESTS,
-    );
+    return lockedResponse(lockedUntil);
   }
 
   /** Dev/demo only: action tokens are surfaced in responses (no mailer). */
@@ -983,36 +977,11 @@ export class AuthService {
 
   /** Count a failed password attempt; locks the account at the threshold. */
   private async countFailedLogin(userId: string): Promise<void> {
-    await this.db
-      .update(users)
-      .set({
-        failedLoginCount: sql`${users.failedLoginCount} + 1`,
-      })
-      .where(eq(users.id, userId));
-    // Lock when the counter has just reached the threshold.
-    const locked = await this.db
-      .update(users)
-      .set({
-        lockedUntil: new Date(Date.now() + ACCOUNT_LOCKOUT_MINUTES * 60 * 1000),
-      })
-      .where(and(eq(users.id, userId), sql`${users.failedLoginCount} >= ${ACCOUNT_LOCKOUT_THRESHOLD}`))
-      .returning({ id: users.id });
-    if (locked.length > 0) {
-      await this.audit.record({
-        action: 'auth.account_locked',
-        actorId: userId,
-        resourceType: 'user',
-        resourceId: userId,
-        metadata: { minutes: ACCOUNT_LOCKOUT_MINUTES, reason: 'failed_passwords' },
-      });
-    }
+    return countFailedLogin(this.db, this.audit, userId);
   }
 
   private async clearFailedLogins(userId: string): Promise<void> {
-    await this.db
-      .update(users)
-      .set({ failedLoginCount: 0, lockedUntil: null })
-      .where(eq(users.id, userId));
+    return clearFailedLogins(this.db, userId);
   }
 
   /** Create a single-use action token; only its sha256 hash is stored. */

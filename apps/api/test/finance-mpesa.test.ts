@@ -333,6 +333,12 @@ describe('LIVE-mode callback verification (stubbed Daraja)', () => {
   });
 
   async function startLiveGift(amount: string) {
+    const pool = ownerPool();
+    try {
+      await pool.query("DELETE FROM rate_limit_counters WHERE bucket_key LIKE 'mpesa-init-%'");
+    } finally {
+      await pool.end();
+    }
     const member = await loginAs(liveApp, 'member@hkm.example', tenants.hkm);
     const res = await authed(liveApp, member).post('/v1/me/giving/mpesa', {
       fundId,
@@ -668,6 +674,12 @@ describe('Safaricom callback IP allowlist', () => {
 describe('M-Pesa reversal lifecycle (simulated)', () => {
   /** Complete a simulated gift and return its ids. */
   async function completedGift(amount: string) {
+    const pool = ownerPool();
+    try {
+      await pool.query("DELETE FROM rate_limit_counters WHERE bucket_key LIKE 'mpesa-init-%'");
+    } finally {
+      await pool.end();
+    }
     const member = await loginAs(app, 'member@hkm.example', tenants.hkm);
     const start = await authed(app, member).post('/v1/me/giving/mpesa', {
       fundId,

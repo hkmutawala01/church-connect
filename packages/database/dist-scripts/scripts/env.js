@@ -37,7 +37,7 @@ function findUp(start, marker) {
 }
 exports.PACKAGE_ROOT = findUp(__dirname, 'drizzle');
 exports.REPO_ROOT = findUp(exports.PACKAGE_ROOT, 'pnpm-workspace.yaml');
-function loadEnv() {
+function loadEnv(options = {}) {
     const envPath = node_path_1.default.join(exports.REPO_ROOT, '.env');
     if (node_fs_1.default.existsSync(envPath)) {
         for (const line of node_fs_1.default.readFileSync(envPath, 'utf8').split('\n')) {
@@ -53,6 +53,8 @@ function loadEnv() {
                 process.env[key] = value;
         }
     }
+    if (options.developmentDefaults === false)
+        return;
     // Development defaults (embedded PostgreSQL via `pnpm db:up`).
     process.env.NODE_ENV ??= 'development';
     process.env.DATABASE_URL ??= 'postgres://church_app:church_app@127.0.0.1:5160/church_connect';

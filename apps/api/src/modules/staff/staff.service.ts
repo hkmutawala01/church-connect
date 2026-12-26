@@ -54,6 +54,11 @@ import { permissions as permKeys, rolePermissions as rolePermJoin, roles as role
 import { DB } from '../../common/tokens';
 import { AuditService } from '../../common/audit.service';
 import { withPasswordHashSlot } from '../../common/password-hash-gate';
+import {
+  clearFailedLogins,
+  countFailedLogin,
+  lockedResponse,
+} from '../../common/account-lockout';
 import { MailService, staffInviteMessage } from '../../common/mail.service';
 
 /** Invitation lifetime: one week (audit round 3, C8). */
@@ -326,7 +331,13 @@ export class StaffService {
 
     // Find the account (created below if it does not exist).
     const existing = await this.db
-      .select({ id: users.id, email: users.email, passwordHash: users.passwordHash })
+      .select({
+        id: users.id,
+        email: users.email,
+        passwordHash: users.passwordHash,
+        status: users.status,
+        lockedUntil: users.lockedUntil,
+      })
       .from(users)
       .where(eq(users.email, invEmail))
       .limit(1);
@@ -334,14 +345,28 @@ export class StaffService {
 
     // For an EXISTING account, ownership is proven BEFORE the invitation is
     // consumed — a wrong first attempt must not burn the invite (audit
-    // round 4, N4 flow bug).
+    // round 4, N4 flow bug). Respect account lockout and hash-slot limits
+    // identically to AuthService.login.
     if (userRow) {
-      const passwordOk = await verifyPassword(input.password, userRow.passwordHash).catch(() => false);
+      if (userRow.lockedUntil && userRow.lockedUntil.getTime() > Date.now()) {
+        throw lockedResponse(userRow.lockedUntil);
+      }
+      if (userRow.lockedUntil) {
+        await clearFailedLogins(this.db, userRow.id);
+      }
+      const passwordOk = await withPasswordHashSlot(() =>
+        verifyPassword(input.password, userRow.passwordHash).catch(() => false),
+      );
       if (!passwordOk) {
+        await countFailedLogin(this.db, this.audit, userRow.id);
         throw new UnauthorizedException(
           'An account with this email already exists — provide ITS password to link your church membership, or sign in instead.',
         );
       }
+      if (userRow.status !== 'active') {
+        throw new UnauthorizedException('This account is not active.');
+      }
+      await clearFailedLogins(this.db, userRow.id);
       const already = await this.db
         .select({ id: tenantMemberships.id })
         .from(tenantMemberships)
@@ -386,7 +411,13 @@ export class StaffService {
           emailVerifiedAt: new Date(),
           passwordChangedAt: new Date(),
         })
-        .returning({ id: users.id, email: users.email, passwordHash: users.passwordHash });
+        .returning({
+          id: users.id,
+          email: users.email,
+          passwordHash: users.passwordHash,
+          status: users.status,
+          lockedUntil: users.lockedUntil,
+        });
       userRow = created;
       await this.db.insert(userProfiles).values({
         userId: userRow.id,

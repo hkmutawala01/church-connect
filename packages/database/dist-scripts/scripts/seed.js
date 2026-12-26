@@ -88,6 +88,12 @@ async function truncateAll(db) {
     }
 }
 async function runSeed(db) {
+    // Keep the destructive guard at the exported entry point too. Callers can
+    // import runSeed directly and must not be able to bypass the CLI check.
+    if (process.env.NODE_ENV === 'production') {
+        throw new Error('Refusing to seed: NODE_ENV=production. The seed truncates all data and plants demo accounts. ' +
+            'Use onboard-tenant for real churches.');
+    }
     await truncateAll(db);
     // ── 1. Permission catalog ────────────────────────────────────────────────
     const permissionRows = await db
@@ -370,7 +376,7 @@ async function runSeed(db) {
             userId: userRows[i].id,
             roleId: roleId(spec.tenantId, spec.roleKey),
             tenantId: spec.tenantId,
-            branchId: spec.branchId ?? null,
+            branchId: spec.roleKey === 'branch_pastor' ? (spec.branchId ?? null) : null,
         }
         : null)
         .filter((v) => v !== null));

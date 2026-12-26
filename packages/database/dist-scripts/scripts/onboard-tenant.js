@@ -18,14 +18,22 @@ const pg_1 = require("pg");
 const node_crypto_1 = require("node:crypto");
 const auth_1 = require("@church-connect/auth");
 const role_sync_1 = require("../src/role-sync");
-const DB_OWNER_URL = process.env.DATABASE_OWNER_URL ?? 'postgres://postgres:postgres@127.0.0.1:5160/church_connect';
-// Audit round 3, H7: NO default password. Without OWNER_PASSWORD a strong
-// one-time password is generated, printed ONCE and must be changed at first
-// sign-in — a new church owner never starts on a password everyone knows.
-const PASSWORD = process.env.OWNER_PASSWORD ??
-    `Cc-${(0, node_crypto_1.randomBytes)(9).toString('base64url')}!${Date.now().toString(36)}`;
-const PASSWORD_WAS_GENERATED = !process.env.OWNER_PASSWORD;
+const env_1 = require("./env");
 async function main() {
+    // Load an operator-provided .env without inventing credentials. In
+    // production, falling back to the public local postgres password could
+    // target the wrong database or silently use a superuser connection.
+    (0, env_1.loadEnv)({ developmentDefaults: false });
+    const DB_OWNER_URL = process.env.DATABASE_OWNER_URL;
+    if (!DB_OWNER_URL) {
+        throw new Error('DATABASE_OWNER_URL is required. Set it to the restricted database owner connection string.');
+    }
+    // Audit round 3, H7: NO default password. Without OWNER_PASSWORD a strong
+    // one-time password is generated, printed ONCE and must be changed at first
+    // sign-in — a new church owner never starts on a password everyone knows.
+    const PASSWORD = process.env.OWNER_PASSWORD ??
+        `Cc-${(0, node_crypto_1.randomBytes)(9).toString('base64url')}!${Date.now().toString(36)}`;
+    const PASSWORD_WAS_GENERATED = !process.env.OWNER_PASSWORD;
     const [name, slug, ownerEmail, ownerFirst, ownerLast] = process.argv.slice(2);
     if (!name || !slug || !ownerEmail || !ownerFirst || !ownerLast) {
         console.error('Usage: onboard-tenant.ts <name> <slug> <ownerEmail> <ownerFirst> <ownerLast>');

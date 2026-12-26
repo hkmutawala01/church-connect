@@ -435,7 +435,7 @@ export async function runSeed(db: Db): Promise<SeedResult> {
               userId: userRows[i].id,
               roleId: roleId(spec.tenantId, spec.roleKey!),
               tenantId: spec.tenantId,
-              branchId: spec.branchId ?? null,
+              branchId: spec.roleKey === 'branch_pastor' ? (spec.branchId ?? null) : null,
             }
           : null,
       )

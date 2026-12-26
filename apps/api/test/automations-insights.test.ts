@@ -172,9 +172,11 @@ describe('branch analytics + assistant (R3)', () => {
     expect(members.body.denied).toBe(false);
     expect(members.body.answer).toMatch(/members/);
 
-    // A branch pastor may read members but not giving: the assistant must
-    // refuse the financial question WITH the exact permission name.
-    const pastor = await loginAs(app, 'pastor@hkm.example', tenantId);
+    // A senior pastor may read members but not individual giving: the
+    // assistant must refuse the financial question WITH the exact permission
+    // name. (Branch-scoped branch_pastor is blocked earlier by ScopeGuard on
+    // tenant-wide analytics/assistant endpoints.)
+    const pastor = await loginAs(app, 'seniorpastor@hkm.example', tenantId);
     const giving = await authed(app, pastor).post('/v1/assistant/ask', {
       question: 'How much giving in the last 30 days?',
     });

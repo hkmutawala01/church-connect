@@ -17,6 +17,7 @@ const pg_core_1 = require("drizzle-orm/pg-core");
 const platform_1 = require("./platform");
 const people_1 = require("./people");
 const operations_1 = require("./operations");
+const identity_1 = require("./identity");
 // ── Funds & giving ────────────────────────────────────────────────────────
 exports.funds = (0, pg_core_1.pgTable)('funds', {
     id: (0, pg_core_1.uuid)('id').primaryKey().defaultRandom(),
@@ -255,6 +256,7 @@ exports.expenses = (0, pg_core_1.pgTable)('expenses', {
         .notNull()
         .references(() => platform_1.tenants.id, { onDelete: 'cascade' }),
     requestedByMemberId: (0, pg_core_1.uuid)('requested_by_member_id'),
+    requestedByUserId: (0, pg_core_1.uuid)('requested_by_user_id').references(() => identity_1.users.id, { onDelete: 'set null' }),
     title: (0, pg_core_1.text)('title').notNull(),
     amount: (0, pg_core_1.numeric)('amount', { precision: 14, scale: 2 }).notNull(),
     category: (0, pg_core_1.text)('category').notNull().default('general'),
@@ -266,6 +268,7 @@ exports.expenses = (0, pg_core_1.pgTable)('expenses', {
     notes: (0, pg_core_1.text)('notes'),
 }, (t) => [
     (0, pg_core_1.index)('expenses_tenant_status_idx').on(t.tenantId, t.status),
+    (0, pg_core_1.index)('expenses_tenant_requester_user_idx').on(t.tenantId, t.requestedByUserId),
     (0, pg_core_1.foreignKey)({ columns: [t.requestedByMemberId, t.tenantId], foreignColumns: [people_1.members.id, people_1.members.tenantId], name: 'expenses_requester_fk' }),
 ]);
 // ── Bank accounts & reconciliation ────────────────────────────────────────

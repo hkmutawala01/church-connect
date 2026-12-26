@@ -238,13 +238,18 @@ describe('audit closure — H14 expenses, H15 welfare, H19 numbering, H5 branch 
     expect(listed.status).toBe(200);
     expect((listed.body.items as unknown[]).some((r) => (r as { id: string }).id === requestId)).toBe(true);
 
-    const resolved = await authed(app, admin).patch(`/v1/staff/data-requests/${requestId}`, {
+    // Completing a data_export via PATCH is refused — staff must run the
+    // actual export fulfillment action.
+    const refused = await authed(app, admin).patch(`/v1/staff/data-requests/${requestId}`, {
       status: 'completed',
       note: 'Export delivered by email.',
     });
-    expect(resolved.status).toBe(200);
-    expect(resolved.body.status).toBe('completed');
-    expect(resolved.body.resolvedAt).toBeTruthy();
+    expect(refused.status).toBe(400);
+
+    const exported = await authed(app, admin).post(`/v1/staff/data-requests/${requestId}/export`);
+    expect([200, 201]).toContain(exported.status);
+    expect(exported.body.requestId).toBe(requestId);
+    expect(exported.body.account).toBeTruthy();
 
     const mine = await authed(app, member).get('/v1/me/data-requests');
     expect((mine.body as { items: { id: string; status: string }[] }).items.find((r) => r.id === requestId)?.status).toBe('completed');
@@ -382,7 +387,7 @@ describe('audit closure — C6, C3, H20, H16', () => {
     //    not counts.
     const exportRes = await authed(app, platform).get(`/v1/platform/tenants/${tenants.hkm}/export?ownerCode=${code}`);
     expect(exportRes.status).toBe(200);
-    expect(exportRes.body.format).toBe('church-connect/tenant-export/2');
+    expect(exportRes.body.format).toBe('church-connect/tenant-export/3');
     const tables = exportRes.body.tables as Record<string, unknown[]>;
     expect(tables.members.length).toBeGreaterThan(20); // actual member records
     expect(tables.donations?.length ?? 0).toBeGreaterThan(0);

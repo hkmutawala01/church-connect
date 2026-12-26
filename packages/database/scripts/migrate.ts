@@ -64,10 +64,14 @@ export async function ensureRuntimeRole(
   await ownerPool.query('GRANT USAGE ON SCHEMA public TO church_app');
 }
 
-export async function applyMigrations(ownerUrl: string, appDatabaseUrl: string): Promise<void> {
+export async function applyMigrations(
+  ownerUrl: string,
+  appDatabaseUrl: string,
+  roleMode: 'create-or-rotate' | 'create-only' = 'create-or-rotate',
+): Promise<void> {
   const pool = new Pool({ connectionString: ownerUrl, max: 1 });
   try {
-    await ensureRuntimeRole(pool, appDatabaseUrl);
+    await ensureRuntimeRole(pool, appDatabaseUrl, roleMode);
 
     // Audit round 5, N2: installs created from earlier uploads recorded
     // migration timestamps dated in the future (up to 2027-01-01) — drizzle
