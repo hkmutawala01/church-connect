@@ -59,6 +59,12 @@ export class AuthController {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
+  private clearCookies(res: Response): void {
+    const isProd = this.config.isProduction;
+    res.clearCookie(ACCESS_COOKIE, { httpOnly: true, sameSite: 'lax', secure: isProd, path: '/' });
+    res.clearCookie(REFRESH_COOKIE, { httpOnly: true, sameSite: 'lax', secure: isProd, path: '/' });
+  }
+
   private setCookies(res: Response, tokens: AuthTokens): void {
     const isProd = this.config.isProduction;
     res.cookie(ACCESS_COOKIE, tokens.accessToken, accessCookieOptions(isProd));
@@ -107,6 +113,10 @@ export class AuthController {
     @Body(new ZodValidationPipe(z.object({ email: z.string().email().max(200) }))) body: { email: string },
   ) {
     if (!(await this.rateLimit.consume({ key: `auth:forgot:${clientIpOf(req)}`, limit: 5, windowMs: 60 * 60 * 1000 })).allowed) {
+      throw rateLimited();
+    }
+    const emailKey = createHash('sha256').update(body.email.trim().toLowerCase()).digest('hex');
+    if (!(await this.rateLimit.consume({ key: `auth:forgot-email:${emailKey}`, limit: 5, windowMs: 60 * 60 * 1000 })).allowed) {
       throw rateLimited();
     }
     return this.authService.requestPasswordReset({ ...body, ip: req.ip });
@@ -179,8 +189,7 @@ export class AuthController {
     });
     // MFA-enabled accounts receive a challenge, not a session — no cookies.
     if ('mfaRequired' in result) {
-      res.clearCookie(ACCESS_COOKIE, { path: '/' });
-      res.clearCookie(REFRESH_COOKIE, { path: '/' });
+      this.clearCookies(res);
       return result;
     }
     this.setCookies(res, result.tokens);
@@ -304,8 +313,7 @@ export class AuthController {
   ) {
     const cookieToken = (req.cookies as Record<string, string> | undefined)?.[REFRESH_COOKIE];
     await this.authService.logout(user.sessionId || null, cookieToken ?? null);
-    res.clearCookie(ACCESS_COOKIE, { path: '/' });
-    res.clearCookie(REFRESH_COOKIE, { path: '/' });
+    this.clearCookies(res);
     return { ok: true };
   }
 

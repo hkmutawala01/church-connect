@@ -17,15 +17,19 @@ export default function ForgotPasswordPage() {
   const [email, setEmail] = useState('');
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [devToken, setDevToken] = useState<string | null>(null);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    setError(null);
     setBusy(true);
     try {
       const res = (await api.auth.forgotPassword(email.trim().toLowerCase())) as { ok: true; token?: string };
       setDevToken(res.token ?? null);
       setDone(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send reset link. Please try again.');
     } finally {
       setBusy(false);
     }
@@ -51,11 +55,17 @@ export default function ForgotPasswordPage() {
         ) : (
           <form onSubmit={submit} className="mt-6 space-y-4">
             <FormField label="Email" htmlFor="email">
-              <Input id="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
+              <Input id="email" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
             </FormField>
+            {error ? <p role="alert" className="text-sm text-[var(--cc-danger)]">{error}</p> : null}
             <Button type="submit" disabled={busy || !email}>
               {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Send reset link'}
             </Button>
+            <div className="pt-1">
+              <Link href="/login" className="text-sm text-[var(--cc-text-muted)] hover:text-brand transition">
+                ← Back to sign in
+              </Link>
+            </div>
           </form>
         )}
       </Card>

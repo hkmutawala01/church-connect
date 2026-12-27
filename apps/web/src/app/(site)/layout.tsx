@@ -1,11 +1,19 @@
 import Link from 'next/link';
+import { notFound, redirect } from 'next/navigation';
 import { resolvePublicTenant, settingsOf } from '@/lib/tenant';
 import { brandStyle } from '@church-connect/design-system';
 
 export default async function SiteLayout({ children }: { children: React.ReactNode }) {
   const tenant = await resolvePublicTenant();
   const settings = settingsOf(tenant);
+  if (settings.publicSiteEnabled === false) {
+    if (settings.externalWebsiteUrl) {
+      redirect(settings.externalWebsiteUrl);
+    }
+    notFound();
+  }
   const name = tenant.info?.tenant.name ?? 'Church Connect';
+  const portalHref = settings.portalUrl ?? '/login';
 
   return (
     <div style={brandStyle(tenant.info?.branding) as React.CSSProperties} className="min-h-screen flex flex-col">
@@ -27,12 +35,14 @@ export default async function SiteLayout({ children }: { children: React.ReactNo
             <Link href="/prayer" className="opacity-80 hover:opacity-100 transition">Prayer</Link>
             <Link href="/contact" className="opacity-80 hover:opacity-100 transition">Contact</Link>
           </nav>
-          <Link
-            href="/login"
-            className="text-sm bg-accent text-brand font-semibold px-4 py-2 rounded-[var(--cc-radius)] hover:opacity-90 transition"
-          >
-            Sign in
-          </Link>
+          {!settings.hidePortalLink && (
+            <Link
+              href={portalHref}
+              className="text-sm bg-accent text-brand font-semibold px-4 py-2 rounded-[var(--cc-radius)] hover:opacity-90 transition"
+            >
+              Sign in
+            </Link>
+          )}
         </div>
       </header>
 

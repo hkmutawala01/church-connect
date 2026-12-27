@@ -55,6 +55,10 @@ export async function resolvePublicTenant(): Promise<ResolvedTenant> {
 }
 
 export interface PublicSettings {
+  publicSiteEnabled?: boolean;
+  externalWebsiteUrl?: string;
+  hidePortalLink?: boolean;
+  portalUrl?: string;
   tagline?: string;
   about?: string;
   vision?: string;

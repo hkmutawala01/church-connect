@@ -293,6 +293,11 @@ export function LoginForm() {
             onChange={(e) => setPassword(e.target.value)}
             placeholder="••••••••"
           />
+          <div className="mt-1.5 text-right">
+            <Link href="/forgot-password" className="text-xs font-medium text-brand hover:underline">
+              Forgot password?
+            </Link>
+          </div>
         </FormField>
         {error ? <p className="text-sm text-[var(--cc-danger)]">{error}</p> : null}
         <Button type="submit" block disabled={busy}>
@@ -303,9 +308,9 @@ export function LoginForm() {
 
       <p className="mt-4 text-center text-sm text-[var(--cc-text-muted)]">
         New here?{' '}
-        <a href="/register" className="font-medium text-brand hover:underline">
+        <Link href="/register" className="font-medium text-brand hover:underline">
           Create an account
-        </a>
+        </Link>
       </p>
 
       {demoAccounts.length > 0 ? (
