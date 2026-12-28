@@ -67,6 +67,35 @@ export class MinistriesService {
     }, userId);
   }
 
+  async updateMinistry(
+    tenantId: string,
+    userId: string,
+    ministryId: string,
+    input: Partial<{ name: string; description: string; category: string; branchId: string; leaderMemberId: string; isActive: boolean }>,
+  ) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [updated] = await tx
+        .update(ministries)
+        .set({ ...input })
+        .where(and(eq(ministries.id, ministryId), eq(ministries.tenantId, tenantId)))
+        .returning();
+      if (!updated) throw new NotFoundException('Ministry not found.');
+      return updated;
+    }, userId);
+  }
+
+  async removeMinistry(tenantId: string, userId: string, ministryId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      await tx.delete(ministryMembers).where(and(eq(ministryMembers.ministryId, ministryId), eq(ministryMembers.tenantId, tenantId)));
+      const [deleted] = await tx
+        .delete(ministries)
+        .where(and(eq(ministries.id, ministryId), eq(ministries.tenantId, tenantId)))
+        .returning({ id: ministries.id });
+      if (!deleted) throw new NotFoundException('Ministry not found.');
+      return { ok: true };
+    }, userId);
+  }
+
   async addMinistryMember(tenantId: string, userId: string, ministryId: string, memberId: string, role = 'member') {
     return runAsTenant(this.db, tenantId, async (tx) => {
       const [created] = await tx
@@ -138,6 +167,35 @@ export class MinistriesService {
     return runAsTenant(this.db, tenantId, async (tx) => {
       const [created] = await tx.insert(smallGroups).values({ tenantId, ...input }).returning();
       return created;
+    }, userId);
+  }
+
+  async updateGroup(
+    tenantId: string,
+    userId: string,
+    groupId: string,
+    input: Partial<{ name: string; description: string; meetingDay: number; meetingTime: string; location: string; leaderMemberId: string; isActive: boolean }>,
+  ) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [updated] = await tx
+        .update(smallGroups)
+        .set({ ...input })
+        .where(and(eq(smallGroups.id, groupId), eq(smallGroups.tenantId, tenantId)))
+        .returning();
+      if (!updated) throw new NotFoundException('Group not found.');
+      return updated;
+    }, userId);
+  }
+
+  async removeGroup(tenantId: string, userId: string, groupId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      await tx.delete(groupMembers).where(and(eq(groupMembers.groupId, groupId), eq(groupMembers.tenantId, tenantId)));
+      const [deleted] = await tx
+        .delete(smallGroups)
+        .where(and(eq(smallGroups.id, groupId), eq(smallGroups.tenantId, tenantId)))
+        .returning({ id: smallGroups.id });
+      if (!deleted) throw new NotFoundException('Group not found.');
+      return { ok: true };
     }, userId);
   }
 

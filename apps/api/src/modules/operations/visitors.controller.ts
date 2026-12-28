@@ -1,11 +1,13 @@
-import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
 import {
- followupCreateSchema,
- paginationSchema,
- visitorCreateSchema,
- uuidSchema} from '@church-connect/validation';
+  followupCreateSchema,
+  paginationSchema,
+  visitorCreateSchema,
+  visitorUpdateSchema,
+  uuidSchema,
+} from '@church-connect/validation';
 import { BranchScoped, CurrentContext, RequirePermissions } from '../../common/auth.decorators';
 import type { TenantRequestContext } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
@@ -90,5 +92,36 @@ export class VisitorsController {
     @Body(new ZodValidationPipe(followupCompleteSchema)) body: { notes?: string },
   ) {
     return this.visitorsService.completeFollowup(ctx.tenantId!, ctx.userId, id, body?.notes, ctx.branchId);
+  }
+
+  @Patch(':id')
+  @BranchScoped()
+  @RequirePermissions('visitors:write')
+  async updateVisitor(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+    @Body(new ZodValidationPipe(visitorUpdateSchema)) body: Record<string, unknown>,
+  ) {
+    return this.visitorsService.updateVisitor(ctx.tenantId!, ctx.userId, id, body as never, ctx.branchId);
+  }
+
+  @Post(':id/convert')
+  @BranchScoped()
+  @RequirePermissions('visitors:write')
+  async convertToMember(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+  ) {
+    return this.visitorsService.convertToMember(ctx.tenantId!, ctx.userId, id, ctx.branchId);
+  }
+
+  @Delete('followups/:id')
+  @BranchScoped()
+  @RequirePermissions('visitors:write')
+  async deleteFollowup(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+  ) {
+    return this.visitorsService.deleteFollowup(ctx.tenantId!, ctx.userId, id, ctx.branchId);
   }
 }

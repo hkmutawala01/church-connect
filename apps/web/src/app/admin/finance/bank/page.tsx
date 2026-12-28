@@ -5,6 +5,7 @@ import { serverApi } from '@/lib/server-api';
 import { Badge, Card, CardHeader, DataTable, PageHeader, StatCard } from '@church-connect/ui';
 import { formatMoney, toMinorUnits } from '@church-connect/validation';
 import { ReconcileToggle } from '@/components/reconcile-toggle';
+import { BankTransactionDelete } from '@/components/bank-tx-actions';
 
 export const metadata = { title: 'Bank' };
 
@@ -56,6 +57,7 @@ export default async function BankPage() {
             },
             { key: 'amount', header: 'Amount', render: (row) => <span className="font-semibold tabular-nums">{formatMoney(toMinorUnits(row.amount))}</span> },
             { key: 'reconciled', header: 'Reconciliation', render: (row) => <ReconcileToggle transactionId={row.id} reconciled={row.reconciled} /> },
+            { key: 'actions', header: '', render: (row) => <BankTransactionDelete transactionId={row.id} reconciled={row.reconciled} /> },
           ]}
         />
       </Card>

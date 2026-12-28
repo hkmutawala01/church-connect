@@ -3,6 +3,7 @@ import { Calendar, Mail, MapPin, Phone } from 'lucide-react';
 import { Avatar, Badge, Card, CardHeader, PageHeader, statusTone } from '@church-connect/ui';
 import { getServerSession } from '@/lib/session';
 import { serverApi } from '@/lib/server-api';
+import { MemberActions } from '@/components/member-actions';
 
 interface MemberDetail {
   id: string;
@@ -42,6 +43,21 @@ export default async function MemberDetailPage({ params }: { params: Promise<{ i
         title={`${member.firstName} ${member.lastName}`}
         description={`${member.membershipNumber} · ${member.branchName ?? 'No branch'}`}
       />
+      <div className="mb-6">
+        <MemberActions
+          member={{
+            id: member.id,
+            firstName: member.firstName,
+            lastName: member.lastName,
+            gender: member.gender,
+            phone: member.phone,
+            email: member.email,
+            address: member.address,
+            status: member.status,
+            notes: member.notes,
+          }}
+        />
+      </div>
 
       <div className="grid gap-6 lg:grid-cols-3">
         <Card className="p-6">

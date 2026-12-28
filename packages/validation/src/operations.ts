@@ -29,6 +29,7 @@ export const familyCreateSchema = z.object({
   familyName: z.string().trim().min(1).max(120),
   notes: z.string().trim().max(1000).optional(),
 });
+export const familyUpdateSchema = familyCreateSchema.partial();
 export const familyAddMemberSchema = z.object({
   memberId: uuidSchema,
   relationship: z.enum(['head', 'spouse', 'child', 'other']).default('other'),
@@ -44,6 +45,14 @@ export const visitorCreateSchema = z.object({
   visitDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   serviceId: uuidSchema.optional(),
   source: z.string().trim().max(60).optional(),
+  notes: z.string().trim().max(1000).optional(),
+});
+export const visitorUpdateSchema = z.object({
+  firstName: z.string().trim().min(1).max(80).optional(),
+  lastName: z.string().trim().min(1).max(80).optional(),
+  gender: z.enum(['male', 'female']).optional(),
+  phone: phoneField.optional(),
+  email: z.string().trim().toLowerCase().email().optional(),
   notes: z.string().trim().max(1000).optional(),
 });
 
@@ -73,6 +82,9 @@ export const ministryCreateSchema = z.object({
   branchId: uuidSchema.optional(),
   leaderMemberId: uuidSchema.optional(),
 });
+export const ministryUpdateSchema = ministryCreateSchema.partial().extend({
+  isActive: z.boolean().optional(),
+});
 
 export const groupCreateSchema = z.object({
   name: z.string().trim().min(1).max(120),
@@ -81,6 +93,9 @@ export const groupCreateSchema = z.object({
   meetingTime: z.string().trim().max(10).optional(),
   location: z.string().trim().max(160).optional(),
   leaderMemberId: uuidSchema.optional(),
+});
+export const groupUpdateSchema = groupCreateSchema.partial().extend({
+  isActive: z.boolean().optional(),
 });
 
 export const eventCreateSchema = z.object({
@@ -104,6 +119,12 @@ export const volunteerCreateSchema = z.object({
   ministryId: uuidSchema.optional(),
   skills: z.array(z.string().trim().max(40)).max(10).optional(),
   notes: z.string().trim().max(500).optional(),
+});
+export const volunteerUpdateSchema = z.object({
+  ministryId: uuidSchema.nullable().optional(),
+  skills: z.array(z.string().trim().max(40)).max(10).optional(),
+  notes: z.string().trim().max(500).optional(),
+  status: z.enum(['active', 'inactive']).optional(),
 });
 
 export const memberRefSchema = z.object({

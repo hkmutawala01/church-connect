@@ -103,6 +103,17 @@ export class CareService {
     }, userId);
   }
 
+  async deletePrayer(tenantId: string, userId: string, id: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [deleted] = await tx
+        .delete(prayerRequests)
+        .where(and(eq(prayerRequests.id, id), eq(prayerRequests.tenantId, tenantId)))
+        .returning({ id: prayerRequests.id });
+      if (!deleted) throw new NotFoundException('Prayer request not found.');
+      return { ok: true };
+    }, userId);
+  }
+
   // ── Pastoral cases ───────────────────────────────────────────────────────
 
   async listCases(tenantId: string, userId: string, query: { status?: string }) {
@@ -259,6 +270,38 @@ export class CareService {
     }, userId);
   }
 
+  async updateVisit(
+    tenantId: string,
+    userId: string,
+    visitId: string,
+    input: { visitType?: string; scheduledAt?: string; notes?: string },
+  ) {
+    const patch: Record<string, unknown> = {};
+    if (input.visitType !== undefined) patch.visitType = input.visitType;
+    if (input.scheduledAt !== undefined) patch.scheduledAt = new Date(input.scheduledAt);
+    if (input.notes !== undefined) patch.notes = input.notes;
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [updated] = await tx
+        .update(pastoralVisits)
+        .set(patch)
+        .where(and(eq(pastoralVisits.id, visitId), eq(pastoralVisits.tenantId, tenantId)))
+        .returning();
+      if (!updated) throw new NotFoundException('Visit not found.');
+      return updated;
+    }, userId);
+  }
+
+  async deleteVisit(tenantId: string, userId: string, visitId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [deleted] = await tx
+        .delete(pastoralVisits)
+        .where(and(eq(pastoralVisits.id, visitId), eq(pastoralVisits.tenantId, tenantId)))
+        .returning({ id: pastoralVisits.id });
+      if (!deleted) throw new NotFoundException('Visit not found.');
+      return { ok: true };
+    }, userId);
+  }
+
   async upcomingVisits(tenantId: string, userId: string) {
     return runAsTenant(this.db, tenantId, async (tx) => {
       const rows = await tx
@@ -323,6 +366,27 @@ export class CareService {
         })
         .returning();
       return created;
+    }, userId);
+  }
+
+  async updateWelfareCase(
+    tenantId: string,
+    userId: string,
+    caseId: string,
+    input: { status?: string; description?: string; requestedAmount?: string },
+  ) {
+    const patch: Record<string, unknown> = {};
+    if (input.status !== undefined) patch.status = input.status;
+    if (input.description !== undefined) patch.description = input.description;
+    if (input.requestedAmount !== undefined) patch.requestedAmount = fromMinorUnits(toMinorUnits(input.requestedAmount));
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [updated] = await tx
+        .update(welfareCases)
+        .set(patch)
+        .where(and(eq(welfareCases.id, caseId), eq(welfareCases.tenantId, tenantId)))
+        .returning();
+      if (!updated) throw new NotFoundException('Welfare case not found.');
+      return updated;
     }, userId);
   }
 

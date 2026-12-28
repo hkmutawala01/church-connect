@@ -12,6 +12,13 @@ export const fundCreateSchema = z.object({
   accountId: uuidSchema.optional(),
   isRestricted: z.boolean().default(false),
 });
+export const fundUpdateSchema = fundCreateSchema.partial().extend({
+  isActive: z.boolean().optional(),
+});
+
+export const donationReverseSchema = z.object({
+  reason: z.string().trim().min(5).max(500),
+});
 
 export const donationCreateSchema = z.object({
   memberId: uuidSchema.optional(),
@@ -35,12 +42,23 @@ export const pledgeCreateSchema = z.object({
   dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   notes: z.string().trim().max(500).optional(),
 });
+export const pledgeUpdateSchema = z.object({
+  amount: amountField.optional(),
+  dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  notes: z.string().trim().max(500).optional(),
+  status: z.enum(['open', 'fulfilled', 'cancelled']).optional(),
+});
 
 export const accountCreateSchema = z.object({
   code: z.string().trim().regex(/^[0-9A-Za-z-]{1,20}$/),
   name: z.string().trim().min(1).max(120),
   type: z.enum(['asset', 'liability', 'equity', 'income', 'expense']),
   description: z.string().trim().max(500).optional(),
+});
+export const accountUpdateSchema = z.object({
+  name: z.string().trim().min(1).max(120).optional(),
+  description: z.string().trim().max(500).optional(),
+  isActive: z.boolean().optional(),
 });
 
 export const journalLineSchema = z.object({
@@ -63,6 +81,7 @@ export const expenseCreateSchema = z.object({
   category: z.string().trim().max(60).default('general'),
   notes: z.string().trim().max(1000).optional(),
 });
+export const expenseUpdateSchema = expenseCreateSchema.partial();
 
 export const bankAccountCreateSchema = z.object({
   name: z.string().trim().min(1).max(120),
@@ -75,5 +94,11 @@ export const bankTransactionCreateSchema = z.object({
   transactionDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   direction: z.enum(['in', 'out']),
   amount: amountField,
+  reference: z.string().trim().max(60).optional(),
+});
+export const bankTransactionUpdateSchema = z.object({
+  transactionDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  direction: z.enum(['in', 'out']).optional(),
+  amount: amountField.optional(),
   reference: z.string().trim().max(60).optional(),
 });

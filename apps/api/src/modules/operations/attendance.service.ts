@@ -199,4 +199,19 @@ export class AttendanceService {
       return { services: [...byService.entries()].map(([name, sessions]) => ({ name, sessions })) };
     }, userId);
   }
+
+  async deleteSession(tenantId: string, userId: string, sessionId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [session] = await tx
+        .select({ id: attendanceSessions.id, status: attendanceSessions.status })
+        .from(attendanceSessions)
+        .where(and(eq(attendanceSessions.id, sessionId), eq(attendanceSessions.tenantId, tenantId)))
+        .limit(1);
+      if (!session) throw new NotFoundException('Session not found.');
+      await tx.delete(attendanceRecords).where(eq(attendanceRecords.sessionId, sessionId));
+      await tx.delete(attendanceHeadcounts).where(eq(attendanceHeadcounts.sessionId, sessionId));
+      await tx.delete(attendanceSessions).where(and(eq(attendanceSessions.id, sessionId), eq(attendanceSessions.tenantId, tenantId)));
+      return { ok: true };
+    }, userId);
+  }
 }

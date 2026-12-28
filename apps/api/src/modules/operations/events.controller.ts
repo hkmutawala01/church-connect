@@ -1,8 +1,13 @@
-import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
-import { eventCreateSchema, eventUpdateSchema, searchSchema, volunteerCreateSchema } from '@church-connect/validation';
-import { uuidSchema } from '@church-connect/validation';
+import {
+  eventCreateSchema,
+  eventUpdateSchema,
+  volunteerCreateSchema,
+  volunteerUpdateSchema,
+  uuidSchema,
+} from '@church-connect/validation';
 import { CurrentContext, RequirePermissions } from '../../common/auth.decorators';
 import type { TenantRequestContext } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
@@ -44,12 +49,31 @@ export class EventsController {
 
   @Patch(':id')
   @RequirePermissions('events:write')
-  async updateStatus(
+  async update(
     @CurrentContext() ctx: TenantRequestContext,
     @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
-    @Body(new ZodValidationPipe(eventUpdateSchema.pick({ status: true }).partial())) body: { status?: string },
+    @Body(new ZodValidationPipe(eventUpdateSchema)) body: Record<string, unknown>,
   ) {
-    return this.eventsService.updateStatus(ctx.tenantId!, ctx.userId, id, body.status ?? 'published');
+    return this.eventsService.updateEvent(ctx.tenantId!, ctx.userId, id, body as never);
+  }
+
+  @Delete(':id')
+  @RequirePermissions('events:write')
+  async remove(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+  ) {
+    return this.eventsService.deleteEvent(ctx.tenantId!, ctx.userId, id);
+  }
+
+  @Delete(':id/registrations/:memberId')
+  @RequirePermissions('events:write')
+  async unregister(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+    @Param('memberId', new ZodValidationPipe(uuidSchema)) memberId: string,
+  ) {
+    return this.eventsService.cancelRegistration(ctx.tenantId!, ctx.userId, id, memberId);
   }
 
   @Post(':id/register')
@@ -139,5 +163,42 @@ export class VolunteersController {
     @Body(new ZodValidationPipe(z.object({ status: z.enum(['confirmed', 'declined']) }))) body: { status: 'confirmed' | 'declined' },
   ) {
     return this.eventsService.respondToAssignment(ctx.tenantId!, ctx.userId, id, body.status);
+  }
+
+  @Delete('assignments/:id')
+  @RequirePermissions('volunteers:write')
+  async deleteAssignment(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+  ) {
+    return this.eventsService.deleteAssignment(ctx.tenantId!, ctx.userId, id);
+  }
+
+  @Delete('shifts/:id')
+  @RequirePermissions('volunteers:write')
+  async deleteShift(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+  ) {
+    return this.eventsService.deleteShift(ctx.tenantId!, ctx.userId, id);
+  }
+
+  @Patch(':id')
+  @RequirePermissions('volunteers:write')
+  async updateVolunteer(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+    @Body(new ZodValidationPipe(volunteerUpdateSchema)) body: Record<string, unknown>,
+  ) {
+    return this.eventsService.updateVolunteer(ctx.tenantId!, ctx.userId, id, body as never);
+  }
+
+  @Delete(':id')
+  @RequirePermissions('volunteers:write')
+  async deleteVolunteer(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+  ) {
+    return this.eventsService.deleteVolunteer(ctx.tenantId!, ctx.userId, id);
   }
 }

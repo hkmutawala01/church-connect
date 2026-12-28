@@ -103,6 +103,49 @@ export class EventsService {
     }, userId);
   }
 
+  async updateEvent(
+    tenantId: string,
+    userId: string,
+    eventId: string,
+    input: Partial<{
+      title: string;
+      description: string;
+      category: string;
+      startsAt: string;
+      endsAt: string;
+      location: string;
+      branchId: string;
+      isPublic: boolean;
+      capacity: number;
+      status: string;
+    }>,
+  ) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const patch: Record<string, unknown> = { ...input };
+      if (input.startsAt) patch.startsAt = new Date(input.startsAt);
+      if (input.endsAt) patch.endsAt = new Date(input.endsAt);
+      const [updated] = await tx
+        .update(events)
+        .set(patch)
+        .where(and(eq(events.id, eventId), eq(events.tenantId, tenantId)))
+        .returning();
+      if (!updated) throw new NotFoundException('Event not found.');
+      return updated;
+    }, userId);
+  }
+
+  async deleteEvent(tenantId: string, userId: string, eventId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      await tx.delete(eventRegistrations).where(and(eq(eventRegistrations.eventId, eventId), eq(eventRegistrations.tenantId, tenantId)));
+      const [deleted] = await tx
+        .delete(events)
+        .where(and(eq(events.id, eventId), eq(events.tenantId, tenantId)))
+        .returning({ id: events.id });
+      if (!deleted) throw new NotFoundException('Event not found.');
+      return { ok: true };
+    }, userId);
+  }
+
   async updateStatus(tenantId: string, userId: string, eventId: string, status: string) {
     return runAsTenant(this.db, tenantId, async (tx) => {
       const [updated] = await tx
@@ -293,6 +336,58 @@ export class EventsService {
         .returning();
       if (!updated) throw new NotFoundException('Assignment not found.');
       return updated;
+    }, userId);
+  }
+
+  async updateVolunteer(
+    tenantId: string,
+    userId: string,
+    volunteerId: string,
+    input: Partial<{ ministryId: string | null; skills: string[]; notes: string; status: string }>,
+  ) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [updated] = await tx
+        .update(volunteers)
+        .set({ ...input })
+        .where(and(eq(volunteers.id, volunteerId), eq(volunteers.tenantId, tenantId)))
+        .returning();
+      if (!updated) throw new NotFoundException('Volunteer not found.');
+      return updated;
+    }, userId);
+  }
+
+  async deleteVolunteer(tenantId: string, userId: string, volunteerId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      await tx.delete(volunteerAssignments).where(and(eq(volunteerAssignments.volunteerId, volunteerId), eq(volunteerAssignments.tenantId, tenantId)));
+      const [deleted] = await tx
+        .delete(volunteers)
+        .where(and(eq(volunteers.id, volunteerId), eq(volunteers.tenantId, tenantId)))
+        .returning({ id: volunteers.id });
+      if (!deleted) throw new NotFoundException('Volunteer not found.');
+      return { ok: true };
+    }, userId);
+  }
+
+  async deleteShift(tenantId: string, userId: string, shiftId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      await tx.delete(volunteerAssignments).where(and(eq(volunteerAssignments.shiftId, shiftId), eq(volunteerAssignments.tenantId, tenantId)));
+      const [deleted] = await tx
+        .delete(volunteerShifts)
+        .where(and(eq(volunteerShifts.id, shiftId), eq(volunteerShifts.tenantId, tenantId)))
+        .returning({ id: volunteerShifts.id });
+      if (!deleted) throw new NotFoundException('Shift not found.');
+      return { ok: true };
+    }, userId);
+  }
+
+  async deleteAssignment(tenantId: string, userId: string, assignmentId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [deleted] = await tx
+        .delete(volunteerAssignments)
+        .where(and(eq(volunteerAssignments.id, assignmentId), eq(volunteerAssignments.tenantId, tenantId)))
+        .returning({ id: volunteerAssignments.id });
+      if (!deleted) throw new NotFoundException('Assignment not found.');
+      return { ok: true };
     }, userId);
   }
 }

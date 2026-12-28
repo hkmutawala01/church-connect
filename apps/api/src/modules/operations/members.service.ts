@@ -215,6 +215,34 @@ export class MembersService {
       return updated;
     }, userId);
   }
+
+  /**
+   * Soft-archive a member (status → 'inactive') so financial, receipt,
+   * attendance and pastoral history remain intact. Hard deletion is
+   * reserved for GDPR/DPA erasure workflows (staff/data-requests/:id/erase).
+   */
+  async archive(tenantId: string, userId: string, memberId: string, actorBranchId?: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const branchFilter = actorBranchId
+        ? and(eq(members.id, memberId), eq(members.tenantId, tenantId), or(eq(members.branchId, actorBranchId), isNull(members.branchId)))
+        : and(eq(members.id, memberId), eq(members.tenantId, tenantId));
+      const [updated] = await tx
+        .update(members)
+        .set({ status: 'inactive', updatedAt: new Date() })
+        .where(branchFilter)
+        .returning();
+      if (!updated) throw new NotFoundException('Member not found.');
+
+      await tx.insert(membershipEvents).values({
+        tenantId,
+        memberId: updated.id,
+        eventType: 'status_changed',
+        eventDate: new Date().toISOString().slice(0, 10),
+        notes: 'Member archived (set to inactive) via administration portal.',
+      });
+      return updated;
+    }, userId);
+  }
 }
 
 /** Sequential, tenant-scoped membership numbers (CC-0001 style, race-safe). */

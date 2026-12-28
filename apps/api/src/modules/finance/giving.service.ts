@@ -1,10 +1,12 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, count, desc, eq, gte, lte, sql } from 'drizzle-orm';
 import {
   type Db,
   accounts,
   donations,
   funds,
+  journalEntries,
+  journalLines,
   members,
   paymentTransactions,
   pledges,
@@ -58,6 +60,23 @@ export class GivingService {
         .values({ tenantId, name: input.name, description: input.description, accountId: input.accountId, isRestricted: input.isRestricted })
         .returning();
       return created;
+    }, userId);
+  }
+
+  async updateFund(
+    tenantId: string,
+    userId: string,
+    fundId: string,
+    input: Partial<{ name: string; description: string; accountId: string; isRestricted: boolean; isActive: boolean }>,
+  ) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [updated] = await tx
+        .update(funds)
+        .set({ ...input })
+        .where(and(eq(funds.id, fundId), eq(funds.tenantId, tenantId)))
+        .returning();
+      if (!updated) throw new NotFoundException('Fund not found.');
+      return updated;
     }, userId);
   }
 
@@ -167,6 +186,99 @@ export class GivingService {
     }, userId);
   }
 
+  /**
+   * Reverse a completed donation (append-only mirror journal entry — posted
+   * donations and receipts are never deleted).
+   */
+  async reverseDonation(tenantId: string, userId: string, donationId: string, reason: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [donation] = await tx
+        .select()
+        .from(donations)
+        .where(and(eq(donations.id, donationId), eq(donations.tenantId, tenantId)))
+        .limit(1)
+        .for('update');
+      if (!donation) throw new NotFoundException('Donation not found.');
+      if (donation.status !== 'completed') {
+        throw new ConflictException(`Only completed donations can be reversed (current status: ${donation.status}).`);
+      }
+
+      // Find the receipt/payment so we can keep the audit trail consistent.
+      const [payment] = await tx
+        .select({ id: paymentTransactions.id, provider: paymentTransactions.provider, status: paymentTransactions.status })
+        .from(paymentTransactions)
+        .where(and(eq(paymentTransactions.donationId, donationId), eq(paymentTransactions.tenantId, tenantId)))
+        .limit(1)
+        .for('update');
+
+      if (payment?.provider === 'mpesa') {
+        throw new ConflictException('Use the M-Pesa reversal endpoint for M-Pesa payments so Safaricom stays in sync.');
+      }
+
+      // Find the original journal entry via receipt or matching reference.
+      const [receipt] = await tx
+        .select({ id: receipts.id, receiptNumber: receipts.receiptNumber })
+        .from(receipts)
+        .where(and(eq(receipts.donationId, donationId), eq(receipts.tenantId, tenantId)))
+        .limit(1);
+
+      const [origEntry] = receipt
+        ? await tx
+            .select()
+            .from(journalEntries)
+            .where(and(eq(journalEntries.tenantId, tenantId), eq(journalEntries.reference, receipt.receiptNumber)))
+            .limit(1)
+        : [];
+
+      let reversalJournalId: string | null = null;
+      if (origEntry && origEntry.status === 'posted' && !origEntry.reversedEntryId) {
+        const lines = await tx.select().from(journalLines).where(eq(journalLines.entryId, origEntry.id));
+        const [reversal] = await tx
+          .insert(journalEntries)
+          .values({
+            tenantId,
+            fiscalPeriodId: origEntry.fiscalPeriodId,
+            entryDate: new Date().toISOString().slice(0, 10),
+            reference: 'GIVING-REVERSAL',
+            description: `Donation reversal (${reason.slice(0, 120)}) — ${origEntry.description}`,
+            status: 'draft',
+          })
+          .returning();
+        await tx.insert(journalLines).values(
+          lines.map((line) => ({
+            tenantId,
+            entryId: reversal.id,
+            accountId: line.accountId,
+            debit: line.credit,
+            credit: line.debit,
+            memo: line.memo,
+          })),
+        );
+        await tx.update(journalEntries).set({ status: 'posted', postedAt: new Date() }).where(eq(journalEntries.id, reversal.id));
+        await tx.update(journalEntries).set({ status: 'reversed', reversedEntryId: reversal.id }).where(eq(journalEntries.id, origEntry.id));
+        reversalJournalId = reversal.id;
+      }
+
+      const [updated] = await tx
+        .update(donations)
+        .set({
+          status: 'reversed',
+          notes: `${donation.notes ? `${donation.notes} | ` : ''}reversed: ${reason}`.slice(0, 500),
+        })
+        .where(and(eq(donations.id, donationId), eq(donations.tenantId, tenantId)))
+        .returning();
+
+      if (payment) {
+        await tx
+          .update(paymentTransactions)
+          .set({ status: 'reversed' })
+          .where(and(eq(paymentTransactions.id, payment.id), eq(paymentTransactions.tenantId, tenantId)));
+      }
+
+      return { donation: updated, reversalJournalId };
+    }, userId);
+  }
+
   /** Giving dashboard: month/year totals by fund + recent donations. */
   async summary(tenantId: string, userId: string) {
     return runAsTenant(this.db, tenantId, async (tx) => {
@@ -262,6 +374,41 @@ export class GivingService {
         .values({ tenantId, ...input, amount })
         .returning();
       return created;
+    }, userId);
+  }
+
+  async updatePledge(
+    tenantId: string,
+    userId: string,
+    pledgeId: string,
+    input: { amount?: string; dueDate?: string | null; notes?: string; status?: string },
+  ) {
+    const patch: Record<string, unknown> = { ...input };
+    if (input.amount !== undefined) patch.amount = fromMinorUnits(toMinorUnits(input.amount));
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [updated] = await tx
+        .update(pledges)
+        .set(patch)
+        .where(and(eq(pledges.id, pledgeId), eq(pledges.tenantId, tenantId)))
+        .returning();
+      if (!updated) throw new NotFoundException('Pledge not found.');
+      return updated;
+    }, userId);
+  }
+
+  async deletePledge(tenantId: string, userId: string, pledgeId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [pledge] = await tx
+        .select({ id: pledges.id, fulfilledAmount: pledges.fulfilledAmount })
+        .from(pledges)
+        .where(and(eq(pledges.id, pledgeId), eq(pledges.tenantId, tenantId)))
+        .limit(1);
+      if (!pledge) throw new NotFoundException('Pledge not found.');
+      if (toMinorUnits(pledge.fulfilledAmount ?? '0') > 0) {
+        throw new BadRequestException('Cannot delete a pledge that already has recorded payments. Cancel it instead.');
+      }
+      await tx.delete(pledges).where(and(eq(pledges.id, pledgeId), eq(pledges.tenantId, tenantId)));
+      return { ok: true };
     }, userId);
   }
 }

@@ -444,6 +444,38 @@ export class ChildrenService {
     }, userId);
   }
 
+  async updateChild(
+    tenantId: string,
+    userId: string,
+    childId: string,
+    input: { firstName?: string; lastName?: string; dateOfBirth?: string; notes?: string },
+  ) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [updated] = await tx
+        .update(children)
+        .set({ ...input })
+        .where(and(eq(children.id, childId), eq(children.tenantId, tenantId)))
+        .returning();
+      if (!updated) throw new NotFoundException('Child not found.');
+      return updated;
+    }, userId);
+  }
+
+  async deletePickup(tenantId: string, userId: string, childId: string, pickupId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [deleted] = await tx
+        .delete(authorizedPickups)
+        .where(and(
+          eq(authorizedPickups.id, pickupId),
+          eq(authorizedPickups.childId, childId),
+          eq(authorizedPickups.tenantId, tenantId),
+        ))
+        .returning({ id: authorizedPickups.id });
+      if (!deleted) throw new NotFoundException('Authorized pickup not found.');
+      return { ok: true };
+    }, userId);
+  }
+
   async todayCheckins(tenantId: string, userId: string) {
     return runAsTenant(this.db, tenantId, async (tx) => {
       const today = new Date().toISOString().slice(0, 10);

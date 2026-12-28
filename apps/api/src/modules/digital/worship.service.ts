@@ -53,6 +53,35 @@ export class WorshipService {
     }, userId);
   }
 
+  async updateSong(
+    tenantId: string,
+    userId: string,
+    songId: string,
+    input: Partial<{ title: string; author: string; theme: string; usualKey: string; lyricsPreview: string }>,
+  ) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [updated] = await tx
+        .update(worshipSongs)
+        .set({ ...input })
+        .where(and(eq(worshipSongs.id, songId), eq(worshipSongs.tenantId, tenantId)))
+        .returning();
+      if (!updated) throw new NotFoundException('Song not found.');
+      return updated;
+    }, userId);
+  }
+
+  async deleteSong(tenantId: string, userId: string, songId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      await tx.delete(worshipPlanSongs).where(and(eq(worshipPlanSongs.songId, songId), eq(worshipPlanSongs.tenantId, tenantId)));
+      const [deleted] = await tx
+        .delete(worshipSongs)
+        .where(and(eq(worshipSongs.id, songId), eq(worshipSongs.tenantId, tenantId)))
+        .returning({ id: worshipSongs.id });
+      if (!deleted) throw new NotFoundException('Song not found.');
+      return { ok: true };
+    }, userId);
+  }
+
   // ── Service plans ────────────────────────────────────────────────────────
 
   async listPlans(tenantId: string, userId: string, query: { status?: string }) {

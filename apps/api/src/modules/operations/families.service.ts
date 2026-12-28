@@ -63,6 +63,30 @@ export class FamiliesService {
     }, userId);
   }
 
+  async update(tenantId: string, userId: string, familyId: string, input: { familyName?: string; notes?: string }) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [updated] = await tx
+        .update(families)
+        .set({ ...input })
+        .where(and(eq(families.id, familyId), eq(families.tenantId, tenantId)))
+        .returning();
+      if (!updated) throw new NotFoundException('Family not found.');
+      return updated;
+    }, userId);
+  }
+
+  async remove(tenantId: string, userId: string, familyId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      await tx.delete(familyMembers).where(and(eq(familyMembers.familyId, familyId), eq(familyMembers.tenantId, tenantId)));
+      const [deleted] = await tx
+        .delete(families)
+        .where(and(eq(families.id, familyId), eq(families.tenantId, tenantId)))
+        .returning({ id: families.id });
+      if (!deleted) throw new NotFoundException('Family not found.');
+      return { ok: true };
+    }, userId);
+  }
+
   async addMember(
     tenantId: string,
     userId: string,

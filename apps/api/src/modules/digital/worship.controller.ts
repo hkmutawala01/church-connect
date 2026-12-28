@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
 import { uuidSchema } from '@church-connect/validation';
@@ -59,6 +59,25 @@ export class WorshipController {
     @Body(new ZodValidationPipe(songCreateSchema)) body: Record<string, unknown>,
   ) {
     return this.worshipService.createSong(ctx.tenantId!, ctx.userId, body as never);
+  }
+
+  @Patch('songs/:id')
+  @RequirePermissions('worship:write')
+  async updateSong(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+    @Body(new ZodValidationPipe(songCreateSchema.partial())) body: Record<string, unknown>,
+  ) {
+    return this.worshipService.updateSong(ctx.tenantId!, ctx.userId, id, body as never);
+  }
+
+  @Delete('songs/:id')
+  @RequirePermissions('worship:write')
+  async deleteSong(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+  ) {
+    return this.worshipService.deleteSong(ctx.tenantId!, ctx.userId, id);
   }
 
   // ── Service plans ────────────────────────────────────────────────────────

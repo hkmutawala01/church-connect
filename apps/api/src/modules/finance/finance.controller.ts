@@ -1,15 +1,22 @@
-import { Body, Controller, Get, HttpException, HttpStatus, Param, Patch, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpException, HttpStatus, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import {
- accountCreateSchema,
- bankTransactionCreateSchema,
- donationCreateSchema,
- donationListSchema,
- expenseCreateSchema,
- fundCreateSchema,
- journalCreateSchema,
- pledgeCreateSchema,
- uuidSchema} from '@church-connect/validation';
+  accountCreateSchema,
+  accountUpdateSchema,
+  bankTransactionCreateSchema,
+  bankTransactionUpdateSchema,
+  donationCreateSchema,
+  donationListSchema,
+  donationReverseSchema,
+  expenseCreateSchema,
+  expenseUpdateSchema,
+  fundCreateSchema,
+  fundUpdateSchema,
+  journalCreateSchema,
+  pledgeCreateSchema,
+  pledgeUpdateSchema,
+  uuidSchema,
+} from '@church-connect/validation';
 import { CurrentContext, RequirePermissions } from '../../common/auth.decorators';
 import type { TenantRequestContext } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
@@ -80,6 +87,25 @@ export class GivingController {
     return result;
   }
 
+  @Patch('funds/:id')
+  @RequirePermissions('giving:write')
+  async updateFund(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+    @Body(new ZodValidationPipe(fundUpdateSchema)) body: Record<string, unknown>,
+  ) {
+    const result = await this.givingService.updateFund(ctx.tenantId!, ctx.userId, id, body as never);
+    await this.audit.record({
+      action: 'giving.fund_updated',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'fund',
+      resourceId: id,
+      metadata: { changedFields: Object.keys(body) },
+    });
+    return result;
+  }
+
   @Get('donations')
   @RequirePermissions('giving:read')
   async donations(
@@ -115,6 +141,26 @@ export class GivingController {
     return result;
   }
 
+  /** Reverse a manual/cash/bank donation via append-only mirror journal entry. */
+  @Post('donations/:id/reverse')
+  @RequirePermissions('giving:write')
+  async reverseDonation(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+    @Body(new ZodValidationPipe(donationReverseSchema)) body: { reason: string },
+  ) {
+    const result = await this.givingService.reverseDonation(ctx.tenantId!, ctx.userId, id, body.reason);
+    await this.audit.record({
+      action: 'giving.donation_reversed',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'donation',
+      resourceId: id,
+      metadata: { reason: body.reason, reversalJournalId: result.reversalJournalId },
+    });
+    return result;
+  }
+
   @Get('pledges')
   @RequirePermissions('giving:read')
   async pledges(@CurrentContext() ctx: TenantRequestContext) {
@@ -135,6 +181,42 @@ export class GivingController {
       resourceType: 'pledge',
       resourceId: result.id,
       metadata: { fundId: result.fundId, memberId: result.memberId, amount: result.amount },
+    });
+    return result;
+  }
+
+  @Patch('pledges/:id')
+  @RequirePermissions('giving:write')
+  async updatePledge(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+    @Body(new ZodValidationPipe(pledgeUpdateSchema)) body: Record<string, unknown>,
+  ) {
+    const result = await this.givingService.updatePledge(ctx.tenantId!, ctx.userId, id, body as never);
+    await this.audit.record({
+      action: 'giving.pledge_updated',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'pledge',
+      resourceId: id,
+      metadata: { changedFields: Object.keys(body) },
+    });
+    return result;
+  }
+
+  @Delete('pledges/:id')
+  @RequirePermissions('giving:write')
+  async deletePledge(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+  ) {
+    const result = await this.givingService.deletePledge(ctx.tenantId!, ctx.userId, id);
+    await this.audit.record({
+      action: 'giving.pledge_deleted',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'pledge',
+      resourceId: id,
     });
     return result;
   }
@@ -172,6 +254,25 @@ export class AccountingController {
       resourceType: 'account',
       resourceId: result.id,
       metadata: { code: result.code, name: result.name, type: result.type },
+    });
+    return result;
+  }
+
+  @Patch('accounts/:id')
+  @RequirePermissions('accounting:write')
+  async updateAccount(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+    @Body(new ZodValidationPipe(accountUpdateSchema)) body: Record<string, unknown>,
+  ) {
+    const result = await this.accountingService.updateAccount(ctx.tenantId!, ctx.userId, id, body as never);
+    await this.audit.record({
+      action: 'finance.account_updated',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'account',
+      resourceId: id,
+      metadata: { changedFields: Object.keys(body) },
     });
     return result;
   }
@@ -234,6 +335,14 @@ export class AccountingController {
   async reverseEntry(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
     const result = await this.accountingService.reverseJournalEntry(ctx.tenantId!, ctx.userId, id);
     await this.audit.record({ action: 'finance.journal_reversed', tenantId: ctx.tenantId!, actorId: ctx.userId, resourceType: 'journal_entry', resourceId: id });
+    return result;
+  }
+
+  @Delete('journal/:id')
+  @RequirePermissions('accounting:write')
+  async deleteDraftEntry(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
+    const result = await this.accountingService.deleteDraftJournalEntry(ctx.tenantId!, ctx.userId, id);
+    await this.audit.record({ action: 'finance.journal_draft_deleted', tenantId: ctx.tenantId!, actorId: ctx.userId, resourceType: 'journal_entry', resourceId: id });
     return result;
   }
 
@@ -312,6 +421,42 @@ export class AccountingController {
     return result;
   }
 
+  @Patch('expenses/:id')
+  @RequirePermissions('expenses:write')
+  async updateExpense(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+    @Body(new ZodValidationPipe(expenseUpdateSchema)) body: Record<string, unknown>,
+  ) {
+    const result = await this.accountingService.updateExpense(ctx.tenantId!, ctx.userId, id, body as never);
+    await this.audit.record({
+      action: 'finance.expense_updated',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'expense',
+      resourceId: id,
+      metadata: { changedFields: Object.keys(body) },
+    });
+    return result;
+  }
+
+  @Delete('expenses/:id')
+  @RequirePermissions('expenses:write')
+  async deleteExpense(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+  ) {
+    const result = await this.accountingService.deleteExpense(ctx.tenantId!, ctx.userId, id);
+    await this.audit.record({
+      action: 'finance.expense_deleted',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'expense',
+      resourceId: id,
+    });
+    return result;
+  }
+
   @Patch('expenses/:id/decision')
   @RequirePermissions('expenses:approve')
   async decideExpense(
@@ -370,6 +515,42 @@ export class AccountingController {
       resourceType: 'bank_transaction',
       resourceId: id,
       metadata: { reconciled: result.reconciled },
+    });
+    return result;
+  }
+
+  @Patch('bank/transactions/:id')
+  @RequirePermissions('bank:write')
+  async updateBankTransaction(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+    @Body(new ZodValidationPipe(bankTransactionUpdateSchema)) body: Record<string, unknown>,
+  ) {
+    const result = await this.accountingService.updateBankTransaction(ctx.tenantId!, ctx.userId, id, body as never);
+    await this.audit.record({
+      action: 'finance.bank_transaction_updated',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'bank_transaction',
+      resourceId: id,
+      metadata: { changedFields: Object.keys(body) },
+    });
+    return result;
+  }
+
+  @Delete('bank/transactions/:id')
+  @RequirePermissions('bank:write')
+  async deleteBankTransaction(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+  ) {
+    const result = await this.accountingService.deleteBankTransaction(ctx.tenantId!, ctx.userId, id);
+    await this.audit.record({
+      action: 'finance.bank_transaction_deleted',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'bank_transaction',
+      resourceId: id,
     });
     return result;
   }

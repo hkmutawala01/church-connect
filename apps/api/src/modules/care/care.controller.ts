@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
 import { uuidSchema } from '@church-connect/validation';
@@ -172,6 +172,23 @@ export class PrayerController {
     });
     return result;
   }
+
+  @Delete(':id')
+  @RequirePermissions('prayer:write')
+  async remove(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+  ) {
+    const result = await this.careService.deletePrayer(ctx.tenantId!, ctx.userId, id);
+    await this.audit.record({
+      action: 'care.prayer_deleted',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'prayer_request',
+      resourceId: id,
+    });
+    return result;
+  }
 }
 
 @ApiTags('pastoral')
@@ -304,6 +321,46 @@ export class PastoralController {
     });
     return result;
   }
+
+  @Patch('visits/:id')
+  @RequirePermissions('pastoral:write')
+  async updateVisit(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+    @Body(new ZodValidationPipe(z.object({
+      visitType: z.enum(['home', 'hospital', 'office', 'phone', 'online']).optional(),
+      scheduledAt: z.string().datetime().optional(),
+      notes: z.string().trim().max(4000).optional(),
+    }))) body: { visitType?: string; scheduledAt?: string; notes?: string },
+  ) {
+    const result = await this.careService.updateVisit(ctx.tenantId!, ctx.userId, id, body);
+    await this.audit.record({
+      action: 'care.visit_updated',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'pastoral_visit',
+      resourceId: id,
+      metadata: { changedFields: Object.keys(body) },
+    });
+    return result;
+  }
+
+  @Delete('visits/:id')
+  @RequirePermissions('pastoral:write')
+  async deleteVisit(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+  ) {
+    const result = await this.careService.deleteVisit(ctx.tenantId!, ctx.userId, id);
+    await this.audit.record({
+      action: 'care.visit_deleted',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'pastoral_visit',
+      resourceId: id,
+    });
+    return result;
+  }
 }
 
 @ApiTags('welfare')
@@ -331,6 +388,29 @@ export class WelfareController {
       resourceType: 'welfare_case',
       resourceId: result.id,
       metadata: { caseType: result.caseType, requestedAmount: result.requestedAmount ?? null },
+    });
+    return result;
+  }
+
+  @Patch(':id')
+  @RequirePermissions('welfare:write')
+  async update(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+    @Body(new ZodValidationPipe(z.object({
+      status: z.enum(['open', 'in_progress', 'assisted', 'resolved', 'closed']).optional(),
+      description: z.string().trim().max(4000).optional(),
+      requestedAmount: z.string().regex(/^\d{1,12}(\.\d{1,2})?$/).optional(),
+    }))) body: { status?: string; description?: string; requestedAmount?: string },
+  ) {
+    const result = await this.careService.updateWelfareCase(ctx.tenantId!, ctx.userId, id, body);
+    await this.audit.record({
+      action: 'welfare.case_updated',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'welfare_case',
+      resourceId: id,
+      metadata: { changedFields: Object.keys(body), status: result.status },
     });
     return result;
   }
@@ -421,6 +501,49 @@ export class ChildrenController {
       actorId: ctx.userId,
       resourceType: 'child',
       resourceId: result.id,
+    });
+    return result;
+  }
+
+  @Patch(':id')
+  @RequirePermissions('children:write')
+  async updateChild(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+    @Body(new ZodValidationPipe(z.object({
+      firstName: z.string().trim().min(1).max(80).optional(),
+      lastName: z.string().trim().min(1).max(80).optional(),
+      dateOfBirth: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      notes: z.string().trim().max(1000).optional(),
+    }))) body: { firstName?: string; lastName?: string; dateOfBirth?: string; notes?: string },
+  ) {
+    const result = await this.childrenService.updateChild(ctx.tenantId!, ctx.userId, id, body);
+    await this.audit.record({
+      action: 'children.child_updated',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'child',
+      resourceId: id,
+      metadata: { changedFields: Object.keys(body) },
+    });
+    return result;
+  }
+
+  @Delete(':id/pickups/:pickupId')
+  @RequirePermissions('children:write')
+  async deletePickup(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+    @Param('pickupId', new ZodValidationPipe(uuidSchema)) pickupId: string,
+  ) {
+    const result = await this.childrenService.deletePickup(ctx.tenantId!, ctx.userId, id, pickupId);
+    await this.audit.record({
+      action: 'children.pickup_removed',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'authorized_pickup',
+      resourceId: pickupId,
+      metadata: { childId: id },
     });
     return result;
   }

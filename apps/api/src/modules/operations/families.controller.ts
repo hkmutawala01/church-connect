@@ -1,6 +1,6 @@
-import { Body, Controller, Delete, Get, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import { familyAddMemberSchema, familyCreateSchema, searchSchema , uuidSchema} from '@church-connect/validation';
+import { familyAddMemberSchema, familyCreateSchema, familyUpdateSchema, searchSchema, uuidSchema } from '@church-connect/validation';
 import { CurrentContext, RequirePermissions } from '../../common/auth.decorators';
 import type { TenantRequestContext } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
@@ -37,6 +37,25 @@ export class FamiliesController {
     @Body(new ZodValidationPipe(familyCreateSchema)) body: { familyName: string; notes?: string },
   ) {
     return this.familiesService.create(ctx.tenantId!, ctx.userId, body);
+  }
+
+  @Patch(':id')
+  @RequirePermissions('families:write')
+  async update(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+    @Body(new ZodValidationPipe(familyUpdateSchema)) body: { familyName?: string; notes?: string },
+  ) {
+    return this.familiesService.update(ctx.tenantId!, ctx.userId, id, body);
+  }
+
+  @Delete(':id')
+  @RequirePermissions('families:write')
+  async remove(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+  ) {
+    return this.familiesService.remove(ctx.tenantId!, ctx.userId, id);
   }
 
   @Post(':id/members')

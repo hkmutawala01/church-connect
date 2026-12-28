@@ -52,7 +52,10 @@ export default async function ExpensesPage() {
             {
               key: 'actions',
               header: '',
-              render: (row) => (row.status === 'submitted' ? <ExpenseDecision expenseId={row.id} /> : null),
+              render: (row) =>
+                row.status === 'submitted' || row.status === 'approved' ? (
+                  <ExpenseDecision expenseId={row.id} status={row.status} />
+                ) : null,
             },
           ]}
         />

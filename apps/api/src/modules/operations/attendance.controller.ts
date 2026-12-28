@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { attendanceSubmitSchema, sessionCreateSchema, uuidSchema } from '@church-connect/validation';
 import { CurrentContext, RequirePermissions } from '../../common/auth.decorators';
@@ -57,5 +57,14 @@ export class AttendanceController {
     body: { memberIds: string[]; headcounts: { category: string; count: number }[] },
   ) {
     return this.attendanceService.submit(ctx.tenantId!, ctx.userId, id, body);
+  }
+
+  @Delete('sessions/:id')
+  @RequirePermissions('attendance:write')
+  async deleteSession(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+  ) {
+    return this.attendanceService.deleteSession(ctx.tenantId!, ctx.userId, id);
   }
 }

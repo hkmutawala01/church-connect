@@ -92,6 +92,36 @@ export class DigitalService {
     }, userId);
   }
 
+  async updateSermon(
+    tenantId: string,
+    userId: string,
+    sermonId: string,
+    input: Partial<{ title: string; description: string; seriesId: string; speakerMemberId: string; scriptureRef: string; preachedAt: string; status: string }>,
+  ) {
+    const patch: Record<string, unknown> = { ...input };
+    if (input.preachedAt) patch.preachedAt = new Date(input.preachedAt);
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [updated] = await tx
+        .update(sermons)
+        .set(patch)
+        .where(and(eq(sermons.id, sermonId), eq(sermons.tenantId, tenantId)))
+        .returning();
+      if (!updated) throw new NotFoundException('Sermon not found.');
+      return updated;
+    }, userId);
+  }
+
+  async deleteSermon(tenantId: string, userId: string, sermonId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [deleted] = await tx
+        .delete(sermons)
+        .where(and(eq(sermons.id, sermonId), eq(sermons.tenantId, tenantId)))
+        .returning({ id: sermons.id });
+      if (!deleted) throw new NotFoundException('Sermon not found.');
+      return { ok: true };
+    }, userId);
+  }
+
   async listSeries(tenantId: string, userId: string) {
     return runAsTenant(this.db, tenantId, async (tx) => {
       const rows = await tx
@@ -213,6 +243,34 @@ export class DigitalService {
         .values({ tenantId, ...input })
         .returning();
       return created;
+    }, userId);
+  }
+
+  async updateAnnouncement(
+    tenantId: string,
+    userId: string,
+    id: string,
+    input: Partial<{ title: string; body: string; audience: string }>,
+  ) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [updated] = await tx
+        .update(announcements)
+        .set({ ...input })
+        .where(and(eq(announcements.id, id), eq(announcements.tenantId, tenantId)))
+        .returning();
+      if (!updated) throw new NotFoundException('Announcement not found.');
+      return updated;
+    }, userId);
+  }
+
+  async deleteAnnouncement(tenantId: string, userId: string, id: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [deleted] = await tx
+        .delete(announcements)
+        .where(and(eq(announcements.id, id), eq(announcements.tenantId, tenantId)))
+        .returning({ id: announcements.id });
+      if (!deleted) throw new NotFoundException('Announcement not found.');
+      return { ok: true };
     }, userId);
   }
 

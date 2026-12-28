@@ -51,6 +51,23 @@ export class AccountingService {
     }, userId);
   }
 
+  async updateAccount(
+    tenantId: string,
+    userId: string,
+    accountId: string,
+    input: { name?: string; description?: string; isActive?: boolean },
+  ) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [updated] = await tx
+        .update(accounts)
+        .set({ ...input })
+        .where(and(eq(accounts.id, accountId), eq(accounts.tenantId, tenantId)))
+        .returning();
+      if (!updated) throw new NotFoundException('Account not found.');
+      return updated;
+    }, userId);
+  }
+
   /** Trial balance: total debits MUST equal total credits (verified live). */
   async trialBalance(tenantId: string, userId: string) {
     return runAsTenant(this.db, tenantId, async (tx) => {
@@ -227,6 +244,25 @@ export class AccountingService {
     }, userId);
   }
 
+  /** Delete a DRAFT journal entry only — posted entries are immutable. */
+  async deleteDraftJournalEntry(tenantId: string, userId: string, entryId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [entry] = await tx
+        .select({ id: journalEntries.id, status: journalEntries.status })
+        .from(journalEntries)
+        .where(and(eq(journalEntries.id, entryId), eq(journalEntries.tenantId, tenantId)))
+        .limit(1)
+        .for('update');
+      if (!entry) throw new NotFoundException('Journal entry not found.');
+      if (entry.status !== 'draft') {
+        throw new ConflictException('Only draft journal entries can be deleted. Reverse posted entries instead.');
+      }
+      await tx.delete(journalLines).where(and(eq(journalLines.entryId, entryId), eq(journalLines.tenantId, tenantId)));
+      await tx.delete(journalEntries).where(and(eq(journalEntries.id, entryId), eq(journalEntries.tenantId, tenantId)));
+      return { ok: true };
+    }, userId);
+  }
+
   // ── Expenses ─────────────────────────────────────────────────────────────
 
   async listExpenses(tenantId: string, userId: string, query: { status?: string }) {
@@ -357,6 +393,53 @@ export class AccountingService {
     }, userId);
   }
 
+  /** Edit a SUBMITTED expense request only (approved/paid are immutable). */
+  async updateExpense(
+    tenantId: string,
+    userId: string,
+    expenseId: string,
+    input: { title?: string; amount?: string; category?: string; notes?: string },
+  ) {
+    const patch: Record<string, unknown> = { ...input };
+    if (input.amount !== undefined) patch.amount = fromMinorUnits(toMinorUnits(input.amount));
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [existing] = await tx
+        .select({ id: expenses.id, status: expenses.status })
+        .from(expenses)
+        .where(and(eq(expenses.id, expenseId), eq(expenses.tenantId, tenantId)))
+        .limit(1)
+        .for('update');
+      if (!existing) throw new NotFoundException('Expense not found.');
+      if (existing.status !== 'submitted') {
+        throw new ConflictException(`Only submitted expenses can be edited (current status: ${existing.status}).`);
+      }
+      const [updated] = await tx
+        .update(expenses)
+        .set(patch)
+        .where(and(eq(expenses.id, expenseId), eq(expenses.tenantId, tenantId)))
+        .returning();
+      return updated;
+    }, userId);
+  }
+
+  /** Delete a SUBMITTED expense request only. */
+  async deleteExpense(tenantId: string, userId: string, expenseId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [existing] = await tx
+        .select({ id: expenses.id, status: expenses.status })
+        .from(expenses)
+        .where(and(eq(expenses.id, expenseId), eq(expenses.tenantId, tenantId)))
+        .limit(1)
+        .for('update');
+      if (!existing) throw new NotFoundException('Expense not found.');
+      if (existing.status !== 'submitted') {
+        throw new ConflictException(`Only submitted expenses can be deleted (current status: ${existing.status}).`);
+      }
+      await tx.delete(expenses).where(and(eq(expenses.id, expenseId), eq(expenses.tenantId, tenantId)));
+      return { ok: true };
+    }, userId);
+  }
+
   // ── Bank ─────────────────────────────────────────────────────────────────
 
   async bankOverview(tenantId: string, userId: string) {
@@ -418,6 +501,51 @@ export class AccountingService {
         .returning();
       if (!updated) throw new NotFoundException('Bank transaction not found.');
       return updated;
+    }, userId);
+  }
+
+  async updateBankTransaction(
+    tenantId: string,
+    userId: string,
+    transactionId: string,
+    input: { transactionDate?: string; direction?: string; amount?: string; reference?: string },
+  ) {
+    const patch: Record<string, unknown> = { ...input };
+    if (input.amount !== undefined) patch.amount = fromMinorUnits(toMinorUnits(input.amount));
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [existing] = await tx
+        .select({ id: bankTransactions.id, reconciled: bankTransactions.reconciled })
+        .from(bankTransactions)
+        .where(and(eq(bankTransactions.id, transactionId), eq(bankTransactions.tenantId, tenantId)))
+        .limit(1)
+        .for('update');
+      if (!existing) throw new NotFoundException('Bank transaction not found.');
+      if (existing.reconciled) {
+        throw new ConflictException('Reconciled bank transactions cannot be edited. Unreconcile first.');
+      }
+      const [updated] = await tx
+        .update(bankTransactions)
+        .set(patch)
+        .where(and(eq(bankTransactions.id, transactionId), eq(bankTransactions.tenantId, tenantId)))
+        .returning();
+      return updated;
+    }, userId);
+  }
+
+  async deleteBankTransaction(tenantId: string, userId: string, transactionId: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [existing] = await tx
+        .select({ id: bankTransactions.id, reconciled: bankTransactions.reconciled })
+        .from(bankTransactions)
+        .where(and(eq(bankTransactions.id, transactionId), eq(bankTransactions.tenantId, tenantId)))
+        .limit(1)
+        .for('update');
+      if (!existing) throw new NotFoundException('Bank transaction not found.');
+      if (existing.reconciled) {
+        throw new ConflictException('Reconciled bank transactions cannot be deleted. Unreconcile first.');
+      }
+      await tx.delete(bankTransactions).where(and(eq(bankTransactions.id, transactionId), eq(bankTransactions.tenantId, tenantId)));
+      return { ok: true };
     }, userId);
   }
 }

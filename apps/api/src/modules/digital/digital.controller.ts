@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Patch,
@@ -105,6 +106,27 @@ export class SermonsController {
   @RequirePermissions('media:write')
   async publish(@CurrentContext() ctx: TenantRequestContext, @Param('id', new ZodValidationPipe(uuidSchema)) id: string) {
     return this.digitalService.publishSermon(ctx.tenantId!, ctx.userId, id);
+  }
+
+  @Patch(':id')
+  @RequirePermissions('media:write')
+  async update(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+    @Body(new ZodValidationPipe(sermonCreateSchema.partial().extend({
+      status: z.enum(['draft', 'published', 'archived']).optional(),
+    }))) body: Record<string, unknown>,
+  ) {
+    return this.digitalService.updateSermon(ctx.tenantId!, ctx.userId, id, body as never);
+  }
+
+  @Delete(':id')
+  @RequirePermissions('media:write')
+  async remove(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+  ) {
+    return this.digitalService.deleteSermon(ctx.tenantId!, ctx.userId, id);
   }
 
   /**
@@ -272,6 +294,25 @@ export class CommsController {
     @Body(new ZodValidationPipe(announcementSchema)) body: Record<string, unknown>,
   ) {
     return this.digitalService.createAnnouncement(ctx.tenantId!, ctx.userId, body as never);
+  }
+
+  @Patch('announcements/:id')
+  @RequirePermissions('comms:write')
+  async updateAnnouncement(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+    @Body(new ZodValidationPipe(announcementSchema.partial())) body: Record<string, unknown>,
+  ) {
+    return this.digitalService.updateAnnouncement(ctx.tenantId!, ctx.userId, id, body as never);
+  }
+
+  @Delete('announcements/:id')
+  @RequirePermissions('comms:write')
+  async deleteAnnouncement(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+  ) {
+    return this.digitalService.deleteAnnouncement(ctx.tenantId!, ctx.userId, id);
   }
 
   @Get('campaigns')

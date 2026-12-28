@@ -1,6 +1,13 @@
-import { Body, Controller, Delete, Get, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import { groupCreateSchema, memberRefSchema, ministryCreateSchema , uuidSchema} from '@church-connect/validation';
+import {
+  groupCreateSchema,
+  groupUpdateSchema,
+  memberRefSchema,
+  ministryCreateSchema,
+  ministryUpdateSchema,
+  uuidSchema,
+} from '@church-connect/validation';
 import { CurrentContext, RequirePermissions } from '../../common/auth.decorators';
 import type { TenantRequestContext } from '../../common/auth.decorators';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
@@ -36,6 +43,25 @@ export class MinistriesController {
     @Body(new ZodValidationPipe(ministryCreateSchema)) body: Record<string, unknown>,
   ) {
     return this.ministriesService.createMinistry(ctx.tenantId!, ctx.userId, body as never);
+  }
+
+  @Patch(':id')
+  @RequirePermissions('ministries:write')
+  async update(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+    @Body(new ZodValidationPipe(ministryUpdateSchema)) body: Record<string, unknown>,
+  ) {
+    return this.ministriesService.updateMinistry(ctx.tenantId!, ctx.userId, id, body as never);
+  }
+
+  @Delete(':id')
+  @RequirePermissions('ministries:write')
+  async remove(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+  ) {
+    return this.ministriesService.removeMinistry(ctx.tenantId!, ctx.userId, id);
   }
 
   @Post(':id/members')
@@ -83,6 +109,25 @@ export class GroupsController {
     @Body(new ZodValidationPipe(groupCreateSchema)) body: Record<string, unknown>,
   ) {
     return this.ministriesService.createGroup(ctx.tenantId!, ctx.userId, body as never);
+  }
+
+  @Patch(':id')
+  @RequirePermissions('groups:write')
+  async update(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+    @Body(new ZodValidationPipe(groupUpdateSchema)) body: Record<string, unknown>,
+  ) {
+    return this.ministriesService.updateGroup(ctx.tenantId!, ctx.userId, id, body as never);
+  }
+
+  @Delete(':id')
+  @RequirePermissions('groups:write')
+  async remove(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+  ) {
+    return this.ministriesService.removeGroup(ctx.tenantId!, ctx.userId, id);
   }
 
   @Post(':id/members')

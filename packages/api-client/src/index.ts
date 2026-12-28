@@ -299,6 +299,8 @@ export function createApiClient(options: ApiClientOptions) {
         request<{ id: string; membershipNumber: string }>('/members', { method: 'POST', body }),
       update: (id: string, body: Record<string, unknown>) =>
         request<{ id: string }>(`/members/${id}`, { method: 'PATCH', body }),
+      archive: (id: string) =>
+        request<{ id: string; status: string }>(`/members/${id}`, { method: 'DELETE' }),
     },
 
     families: {
@@ -307,6 +309,10 @@ export function createApiClient(options: ApiClientOptions) {
       detail: (id: string) => request<Record<string, unknown>>(`/families/${id}`),
       create: (body: { familyName: string; notes?: string }) =>
         request<{ id: string }>('/families', { method: 'POST', body }),
+      update: (id: string, body: { familyName?: string; notes?: string }) =>
+        request<{ id: string }>(`/families/${id}`, { method: 'PATCH', body }),
+      remove: (id: string) =>
+        request<{ ok: true }>(`/families/${id}`, { method: 'DELETE' }),
       addMember: (id: string, body: { memberId: string; relationship: string; isPrimary: boolean }) =>
         request<{ id: string }>(`/families/${id}/members`, { method: 'POST', body }),
       removeMember: (id: string, memberId: string) =>
@@ -349,6 +355,12 @@ export function createApiClient(options: ApiClientOptions) {
           method: 'PATCH',
           body: { notes },
         }),
+      update: (id: string, body: Record<string, unknown>) =>
+        request<{ id: string }>(`/visitors/${id}`, { method: 'PATCH', body }),
+      convert: (id: string) =>
+        request<{ id: string; status: string }>(`/visitors/${id}/convert`, { method: 'POST' }),
+      deleteFollowup: (id: string) =>
+        request<{ ok: true }>(`/visitors/followups/${id}`, { method: 'DELETE' }),
       services: () =>
         request<{ items: { id: string; name: string }[] }>('/visitors/services'),
     },
@@ -387,6 +399,8 @@ export function createApiClient(options: ApiClientOptions) {
           method: 'POST',
           body,
         }),
+      deleteSession: (id: string) =>
+        request<{ ok: true }>(`/attendance/sessions/${id}`, { method: 'DELETE' }),
       trends: () =>
         request<{ services: { name: string; sessions: { sessionDate: string; total: number }[] }[] }>('/attendance/trends'),
     },
@@ -406,6 +420,10 @@ export function createApiClient(options: ApiClientOptions) {
         }>('/ministries'),
       detail: (id: string) => request<Record<string, unknown>>(`/ministries/${id}`),
       create: (body: Record<string, unknown>) => request<{ id: string }>('/ministries', { method: 'POST', body }),
+      update: (id: string, body: Record<string, unknown>) =>
+        request<{ id: string }>(`/ministries/${id}`, { method: 'PATCH', body }),
+      remove: (id: string) =>
+        request<{ ok: true }>(`/ministries/${id}`, { method: 'DELETE' }),
       addMember: (id: string, memberId: string) =>
         request<unknown>(`/ministries/${id}/members`, { method: 'POST', body: { memberId } }),
       removeMember: (id: string, memberId: string) =>
@@ -434,6 +452,10 @@ export function createApiClient(options: ApiClientOptions) {
         }>('/groups'),
       detail: (id: string) => request<Record<string, unknown>>(`/groups/${id}`),
       create: (body: Record<string, unknown>) => request<{ id: string }>('/groups', { method: 'POST', body }),
+      update: (id: string, body: Record<string, unknown>) =>
+        request<{ id: string }>(`/groups/${id}`, { method: 'PATCH', body }),
+      remove: (id: string) =>
+        request<{ ok: true }>(`/groups/${id}`, { method: 'DELETE' }),
       addMember: (id: string, memberId: string) =>
         request<unknown>(`/groups/${id}/members`, { method: 'POST', body: { memberId } }),
       removeMember: (id: string, memberId: string) =>
@@ -461,8 +483,14 @@ export function createApiClient(options: ApiClientOptions) {
       create: (body: Record<string, unknown>) => request<{ id: string }>('/events', { method: 'POST', body }),
       updateStatus: (id: string, status: string) =>
         request<{ id: string }>(`/events/${id}`, { method: 'PATCH', body: { status } }),
+      update: (id: string, body: Record<string, unknown>) =>
+        request<{ id: string }>(`/events/${id}`, { method: 'PATCH', body }),
+      remove: (id: string) =>
+        request<{ ok: true }>(`/events/${id}`, { method: 'DELETE' }),
       register: (id: string, memberId: string) =>
         request<unknown>(`/events/${id}/register`, { method: 'POST', body: { memberId } }),
+      unregister: (id: string, memberId: string) =>
+        request<{ ok: true }>(`/events/${id}/registrations/${memberId}`, { method: 'DELETE' }),
     },
 
     volunteers: {
@@ -481,6 +509,10 @@ export function createApiClient(options: ApiClientOptions) {
         }>('/volunteers'),
       create: (body: { memberId: string; ministryId?: string; skills?: string[] }) =>
         request<{ id?: string }>('/volunteers', { method: 'POST', body }),
+      update: (id: string, body: Record<string, unknown>) =>
+        request<{ id: string }>(`/volunteers/${id}`, { method: 'PATCH', body }),
+      remove: (id: string) =>
+        request<{ ok: true }>(`/volunteers/${id}`, { method: 'DELETE' }),
       shifts: (scope?: 'upcoming' | 'past') =>
         request<{
           items: {
@@ -497,11 +529,15 @@ export function createApiClient(options: ApiClientOptions) {
         }>('/volunteers/shifts', { query: { scope } }),
       createShift: (body: { eventId: string; name: string; startsAt: string; endsAt?: string; capacity?: number }) =>
         request<{ id: string }>('/volunteers/shifts', { method: 'POST', body }),
+      deleteShift: (id: string) =>
+        request<{ ok: true }>(`/volunteers/shifts/${id}`, { method: 'DELETE' }),
       assignShift: (shiftId: string, volunteerId: string) =>
         request<{ id?: string; ok?: boolean }>(`/volunteers/shifts/${shiftId}/assign`, {
           method: 'POST',
           body: { volunteerId },
         }),
+      deleteAssignment: (id: string) =>
+        request<{ ok: true }>(`/volunteers/assignments/${id}`, { method: 'DELETE' }),
     },
 
     giving: {
@@ -554,6 +590,13 @@ export function createApiClient(options: ApiClientOptions) {
           '/giving/donations',
           { method: 'POST', body },
         ),
+      reverseDonation: (id: string, reason: string) =>
+        request<{ donation: { id: string; status: string }; reversalJournalId: string | null }>(
+          `/giving/donations/${id}/reverse`,
+          { method: 'POST', body: { reason } },
+        ),
+      updateFund: (id: string, body: Record<string, unknown>) =>
+        request<{ id: string }>(`/giving/funds/${id}`, { method: 'PATCH', body }),
       pledges: () =>
         request<{
           items: {
@@ -569,6 +612,10 @@ export function createApiClient(options: ApiClientOptions) {
         }>('/giving/pledges'),
       createPledge: (body: Record<string, unknown>) =>
         request<{ id: string }>('/giving/pledges', { method: 'POST', body }),
+      updatePledge: (id: string, body: Record<string, unknown>) =>
+        request<{ id: string }>(`/giving/pledges/${id}`, { method: 'PATCH', body }),
+      deletePledge: (id: string) =>
+        request<{ ok: true }>(`/giving/pledges/${id}`, { method: 'DELETE' }),
     },
 
     accounting: {
@@ -583,6 +630,8 @@ export function createApiClient(options: ApiClientOptions) {
             balance: string;
           }[];
         }>('/accounting/accounts'),
+      updateAccount: (id: string, body: Record<string, unknown>) =>
+        request<{ id: string }>(`/accounting/accounts/${id}`, { method: 'PATCH', body }),
       trialBalance: () =>
         request<{
           accounts: { accountId: string; code: string; name: string; type: string; debit: string; credit: string }[];
@@ -613,6 +662,7 @@ export function createApiClient(options: ApiClientOptions) {
         }>(`/accounting/journal/${id}`),
       postEntry: (id: string) => request<{ id: string; status: string }>(`/accounting/journal/${id}/post`, { method: 'POST' }),
       reverseEntry: (id: string) => request<{ id: string; status: string }>(`/accounting/journal/${id}/reverse`, { method: 'POST' }),
+      deleteDraftEntry: (id: string) => request<{ ok: true }>(`/accounting/journal/${id}`, { method: 'DELETE' }),
       expenses: (status?: string) =>
         request<{
           items: {
@@ -629,6 +679,10 @@ export function createApiClient(options: ApiClientOptions) {
         }>('/accounting/expenses', { query: { status } }),
       createExpense: (body: Record<string, unknown>) =>
         request<{ id: string }>('/accounting/expenses', { method: 'POST', body }),
+      updateExpense: (id: string, body: Record<string, unknown>) =>
+        request<{ id: string }>(`/accounting/expenses/${id}`, { method: 'PATCH', body }),
+      deleteExpense: (id: string) =>
+        request<{ ok: true }>(`/accounting/expenses/${id}`, { method: 'DELETE' }),
       decideExpense: (id: string, decision: 'approved' | 'rejected' | 'paid') =>
         request<{ id: string; status: string }>(`/accounting/expenses/${id}/decision`, {
           method: 'PATCH',
@@ -661,6 +715,10 @@ export function createApiClient(options: ApiClientOptions) {
           method: 'PATCH',
           body: { reconciled },
         }),
+      updateBankTransaction: (id: string, body: Record<string, unknown>) =>
+        request<{ id: string }>(`/accounting/bank/transactions/${id}`, { method: 'PATCH', body }),
+      deleteBankTransaction: (id: string) =>
+        request<{ ok: true }>(`/accounting/bank/transactions/${id}`, { method: 'DELETE' }),
     },
 
     prayer: {

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import {
  memberCreateSchema,
@@ -87,5 +87,24 @@ export class MembersController {
       metadata: { changedFields: Object.keys(body), status: updated.status },
     });
     return updated;
+  }
+
+  @Delete(':id')
+  @BranchScoped()
+  @RequirePermissions('members:write')
+  async archive(
+    @CurrentContext() ctx: TenantRequestContext,
+    @Param('id', new ZodValidationPipe(uuidSchema)) id: string,
+  ) {
+    const archived = await this.membersService.archive(ctx.tenantId!, ctx.userId, id, ctx.branchId);
+    await this.audit.record({
+      action: 'members.member_archived',
+      tenantId: ctx.tenantId!,
+      actorId: ctx.userId,
+      resourceType: 'member',
+      resourceId: id,
+      metadata: { membershipNumber: archived.membershipNumber, status: archived.status },
+    });
+    return archived;
   }
 }

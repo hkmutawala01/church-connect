@@ -4,6 +4,7 @@ import {
   type Db,
   followupActivities,
   members,
+  membershipEvents,
   runAsTenant,
   visitorFollowups,
   visitorRecords,
@@ -241,6 +242,73 @@ export class VisitorsService {
         notes: notes ?? 'Follow-up completed.',
       });
       return updated;
+    }, userId);
+  }
+
+  async updateVisitor(
+    tenantId: string,
+    userId: string,
+    visitorMemberId: string,
+    input: Partial<{ firstName: string; lastName: string; gender: string; phone: string; email: string; notes: string }>,
+    actorBranchId?: string,
+  ) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [updated] = await tx
+        .update(members)
+        .set({ ...input, updatedAt: new Date() })
+        .where(and(
+          eq(members.id, visitorMemberId),
+          eq(members.tenantId, tenantId),
+          eq(members.status, 'visitor'),
+          ...(actorBranchId ? [or(eq(members.branchId, actorBranchId), isNull(members.branchId))] : []),
+        ))
+        .returning();
+      if (!updated) throw new NotFoundException('Visitor not found.');
+      return updated;
+    }, userId);
+  }
+
+  /** Convert a visitor into a full member (preserves history & timeline). */
+  async convertToMember(tenantId: string, userId: string, visitorMemberId: string, actorBranchId?: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [updated] = await tx
+        .update(members)
+        .set({ status: 'member', updatedAt: new Date() })
+        .where(and(
+          eq(members.id, visitorMemberId),
+          eq(members.tenantId, tenantId),
+          eq(members.status, 'visitor'),
+          ...(actorBranchId ? [or(eq(members.branchId, actorBranchId), isNull(members.branchId))] : []),
+        ))
+        .returning();
+      if (!updated) throw new NotFoundException('Visitor not found.');
+      await tx.insert(membershipEvents).values({
+        tenantId,
+        memberId: updated.id,
+        eventType: 'status_changed',
+        eventDate: new Date().toISOString().slice(0, 10),
+        notes: 'Converted from visitor to full member.',
+      });
+      return updated;
+    }, userId);
+  }
+
+  async deleteFollowup(tenantId: string, userId: string, followupId: string, actorBranchId?: string) {
+    return runAsTenant(this.db, tenantId, async (tx) => {
+      const [accessible] = await tx
+        .select({ id: visitorFollowups.id })
+        .from(visitorFollowups)
+        .innerJoin(members, eq(members.id, visitorFollowups.visitorMemberId))
+        .where(and(
+          eq(visitorFollowups.id, followupId),
+          eq(visitorFollowups.tenantId, tenantId),
+          ...(actorBranchId ? [or(eq(members.branchId, actorBranchId), isNull(members.branchId))] : []),
+        ))
+        .limit(1);
+      if (!accessible) throw new NotFoundException('Follow-up not found.');
+      await tx.delete(followupActivities).where(and(eq(followupActivities.followupId, followupId), eq(followupActivities.tenantId, tenantId)));
+      await tx.delete(visitorFollowups).where(and(eq(visitorFollowups.id, followupId), eq(visitorFollowups.tenantId, tenantId)));
+      return { ok: true };
     }, userId);
   }
 
