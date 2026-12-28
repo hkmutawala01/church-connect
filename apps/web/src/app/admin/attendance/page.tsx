@@ -54,17 +54,24 @@ export default async function AttendancePage() {
               {mainTrend.sessions[mainTrend.sessions.length - 1].total}
             </p>
           </div>
-          <div className="flex items-end gap-1.5 h-32">
-            {mainTrend.sessions.map((point) => {
-              const max = Math.max(...mainTrend.sessions.map((s) => s.total));
-              const height = Math.max(6, Math.round((point.total / max) * 100));
+          <div className="flex items-end gap-2 h-40 pt-4">
+            {mainTrend.sessions.map((point, idx) => {
+              const max = Math.max(1, ...mainTrend.sessions.map((s) => s.total));
+              const height = Math.max(8, Math.round((point.total / max) * 100));
               return (
-                <div key={point.sessionDate} className="flex-1 flex flex-col items-center gap-1" title={`${point.sessionDate}: ${point.total}`}>
+                <div
+                  key={point.sessionDate}
+                  className="group flex-1 h-full flex flex-col justify-end items-center gap-1.5"
+                  title={`${point.sessionDate}: ${point.total}`}
+                >
+                  <span className="text-[11px] font-semibold tabular-nums text-[var(--cc-text-muted)] opacity-0 group-hover:opacity-100 transition-opacity">
+                    {point.total}
+                  </span>
                   <div
-                    className="w-full rounded-t bg-brand/80 hover:bg-brand transition-all"
-                    style={{ height: `${height}%` }}
+                    className="cc-bar w-full rounded-t-md bg-gradient-to-t from-brand to-blue-500 shadow-sm group-hover:from-brand-2 group-hover:to-blue-400 transition-colors"
+                    style={{ height: `${height}%`, animationDelay: `${idx * 45}ms` }}
                   />
-                  <span className="text-[10px] text-[var(--cc-text-subtle)]">{point.sessionDate.slice(5)}</span>
+                  <span className="text-[10px] text-[var(--cc-text-subtle)] shrink-0">{point.sessionDate.slice(5)}</span>
                 </div>
               );
             })}

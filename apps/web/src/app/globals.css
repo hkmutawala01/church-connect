@@ -49,3 +49,147 @@ body {
 .font-heading {
   font-family: var(--font-heading);
 }
+
+/* ── Elegant card & chart motion ────────────────────────────────────────── */
+@keyframes cc-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes cc-bar-grow {
+  from {
+    transform: scaleY(0);
+    opacity: 0.4;
+  }
+  to {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes cc-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.cc-card {
+  animation: cc-fade-up 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition:
+    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.24s ease;
+}
+
+.cc-card-hover:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--cc-shadow);
+}
+
+.cc-stat {
+  position: relative;
+  overflow: hidden;
+  animation: cc-fade-up 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition:
+    transform 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.26s ease;
+}
+
+.cc-stat:hover {
+  transform: translateY(-3px);
+  box-shadow: var(--cc-shadow-lg);
+}
+
+.cc-stat::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    115deg,
+    transparent 30%,
+    rgb(255 255 255 / 0.14) 50%,
+    transparent 70%
+  );
+  background-size: 220% 100%;
+  background-position: -120% 0;
+  transition: background-position 0.65s ease;
+}
+
+.cc-stat:hover::after {
+  background-position: 140% 0;
+}
+
+.cc-stat-icon {
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cc-stat:hover .cc-stat-icon {
+  transform: scale(1.08) rotate(-3deg);
+}
+
+.cc-hero {
+  position: relative;
+  overflow: hidden;
+  animation: cc-fade-up 0.4s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.cc-hero::before {
+  content: '';
+  position: absolute;
+  top: -40%;
+  right: -10%;
+  width: 320px;
+  height: 320px;
+  border-radius: 9999px;
+  background: radial-gradient(circle, rgb(255 255 255 / 0.14) 0%, transparent 70%);
+  pointer-events: none;
+}
+
+/* Stagger direct card children in grids for a polished cascade entrance */
+.grid > .cc-stat:nth-child(2),
+.grid > .cc-card:nth-child(2) {
+  animation-delay: 50ms;
+}
+.grid > .cc-stat:nth-child(3),
+.grid > .cc-card:nth-child(3) {
+  animation-delay: 100ms;
+}
+.grid > .cc-stat:nth-child(4),
+.grid > .cc-card:nth-child(4) {
+  animation-delay: 150ms;
+}
+.grid > .cc-stat:nth-child(5),
+.grid > .cc-card:nth-child(5) {
+  animation-delay: 200ms;
+}
+
+.cc-bar {
+  transform-origin: bottom;
+  animation: cc-bar-grow 0.6s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cc-card,
+  .cc-stat,
+  .cc-hero,
+  .cc-bar {
+    animation: none !important;
+    transition: none !important;
+  }
+  .cc-stat:hover,
+  .cc-card-hover:hover,
+  .cc-stat:hover .cc-stat-icon {
+    transform: none !important;
+  }
+}

@@ -12,17 +12,23 @@ export const API_INTERNAL_URL = process.env.API_INTERNAL_URL ?? 'http://127.0.0.
  * expiry (30 min). One automatic refresh attempt on a 401, then the
  * original request is replayed; auth endpoints never loop.
  */
-let refreshing: Promise<void> | null = null;
+let refreshing: Promise<boolean> | null = null;
 async function fetchWithSessionRefresh(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const first = await fetch(input, init);
   if (first.status !== 401 || String(input).includes('/auth/')) return first;
-  refreshing ??= fetch('/api/v1/auth/refresh', { method: 'POST', credentials: 'include' })
-    .then(() => undefined)
-    .catch(() => undefined)
+  refreshing ??= fetch('/api/v1/auth/refresh', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  })
+    .then((res) => res.ok)
+    .catch(() => false)
     .finally(() => {
       refreshing = null;
     });
-  await refreshing;
+  const ok = await refreshing;
+  if (!ok) return first;
   return fetch(input, init);
 }
 

@@ -46,7 +46,7 @@ export function buttonClasses(variant: Variant = 'primary', size: Size = 'md'): 
 
 export function Card({ children, className = '' }: { children: ReactNode; className?: string }) {
   return (
-    <div className={`bg-[var(--cc-surface)] border border-[var(--cc-border)] rounded-[var(--cc-radius-lg)] shadow-[var(--cc-shadow-sm)] ${className}`}>
+    <div className={`cc-card bg-[var(--cc-surface)] border border-[var(--cc-border)]/90 rounded-[var(--cc-radius-lg)] shadow-[var(--cc-shadow-sm)] hover:border-brand/20 ${className}`}>
       {children}
     </div>
   );
@@ -111,21 +111,39 @@ export function statusTone(status: string): BadgeTone {
 export type StatTone = 'brand' | 'success' | 'warning' | 'danger' | 'info' | 'purple';
 
 const statIconTileClasses: Record<StatTone, string> = {
-  brand: 'bg-brand text-white',
-  success: 'bg-emerald-600 text-white',
-  warning: 'bg-amber-500 text-white',
-  danger: 'bg-rose-600 text-white',
-  info: 'bg-blue-600 text-white',
-  purple: 'bg-violet-600 text-white',
+  brand: 'bg-gradient-to-br from-brand to-brand-2 text-white shadow-sm ring-4 ring-brand/10',
+  success: 'bg-gradient-to-br from-emerald-500 to-emerald-600 text-white shadow-sm ring-4 ring-emerald-500/10',
+  warning: 'bg-gradient-to-br from-amber-400 to-amber-500 text-white shadow-sm ring-4 ring-amber-500/15',
+  danger: 'bg-gradient-to-br from-rose-500 to-rose-600 text-white shadow-sm ring-4 ring-rose-500/10',
+  info: 'bg-gradient-to-br from-blue-500 to-blue-600 text-white shadow-sm ring-4 ring-blue-500/10',
+  purple: 'bg-gradient-to-br from-violet-500 to-violet-600 text-white shadow-sm ring-4 ring-violet-500/10',
+};
+
+const statSurfaceBorderClasses: Record<StatTone, string> = {
+  brand: 'hover:border-brand/35',
+  success: 'hover:border-emerald-500/40',
+  warning: 'hover:border-amber-500/45',
+  danger: 'hover:border-rose-500/40',
+  info: 'hover:border-blue-500/40',
+  purple: 'hover:border-violet-500/40',
+};
+
+const statAccentBarClasses: Record<StatTone, string> = {
+  brand: 'from-brand to-brand-2',
+  success: 'from-emerald-400 to-emerald-600',
+  warning: 'from-amber-400 to-amber-500',
+  danger: 'from-rose-400 to-rose-600',
+  info: 'from-blue-400 to-blue-600',
+  purple: 'from-violet-400 to-violet-600',
 };
 
 const statSolidClasses: Record<StatTone, string> = {
-  brand: 'bg-gradient-to-br from-brand to-brand-2 text-white',
-  success: 'bg-gradient-to-br from-emerald-500 to-emerald-600 text-white',
-  warning: 'bg-gradient-to-br from-amber-500 to-amber-600 text-white',
-  danger: 'bg-gradient-to-br from-rose-500 to-rose-600 text-white',
-  info: 'bg-gradient-to-br from-blue-500 to-blue-600 text-white',
-  purple: 'bg-gradient-to-br from-violet-500 to-violet-600 text-white',
+  brand: 'bg-gradient-to-br from-brand via-brand to-brand-2 text-white ring-1 ring-white/10',
+  success: 'bg-gradient-to-br from-emerald-500 via-emerald-500 to-teal-600 text-white ring-1 ring-white/10',
+  warning: 'bg-gradient-to-br from-amber-500 via-amber-500 to-orange-500 text-white ring-1 ring-white/10',
+  danger: 'bg-gradient-to-br from-rose-500 via-rose-500 to-red-600 text-white ring-1 ring-white/10',
+  info: 'bg-gradient-to-br from-blue-500 via-blue-500 to-indigo-600 text-white ring-1 ring-white/10',
+  purple: 'bg-gradient-to-br from-violet-500 via-violet-500 to-purple-700 text-white ring-1 ring-white/10',
 };
 
 export function StatCard({
@@ -149,17 +167,18 @@ export function StatCard({
   if (variant === 'solid') {
     const resolvedTone = tone ?? 'brand';
     return (
-      <div className={`rounded-[var(--cc-radius-lg)] p-5 shadow-[var(--cc-shadow)] transition hover:shadow-[var(--cc-shadow-lg)] ${statSolidClasses[resolvedTone]}`}>
-        <div className="flex items-center gap-4">
+      <div className={`cc-stat group rounded-[var(--cc-radius-lg)] p-5 shadow-[var(--cc-shadow)] ${statSolidClasses[resolvedTone]}`}>
+        <div className="pointer-events-none absolute -right-6 -top-6 h-24 w-24 rounded-full bg-white/10" aria-hidden="true" />
+        <div className="relative flex items-center gap-4">
           {icon ? (
-            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[var(--cc-radius)] bg-white/20 text-white">
+            <span className="cc-stat-icon flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-white/20 text-white backdrop-blur-sm">
               {icon}
             </span>
           ) : null}
           <div className="min-w-0">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-white/85 truncate">{label}</p>
             <div className="mt-1 flex items-baseline gap-2">
-              <p className="text-2xl font-bold text-white tabular-nums">{value}</p>
+              <p className="text-2xl font-bold tracking-tight text-white tabular-nums">{value}</p>
               {hint ? <span className="text-xs text-white/80">{hint}</span> : null}
             </div>
           </div>
@@ -170,17 +189,18 @@ export function StatCard({
 
   if (tone) {
     return (
-      <div className="bg-[var(--cc-surface)] border border-[var(--cc-border)] rounded-[var(--cc-radius-lg)] p-5 shadow-[var(--cc-shadow-sm)] transition hover:shadow-[var(--cc-shadow)]">
+      <div className={`cc-stat group bg-[var(--cc-surface)] border border-[var(--cc-border)] rounded-[var(--cc-radius-lg)] p-5 shadow-[var(--cc-shadow-sm)] ${statSurfaceBorderClasses[tone]}`}>
+        <span className={`absolute inset-x-0 top-0 h-[3px] bg-gradient-to-r opacity-75 group-hover:opacity-100 transition-opacity ${statAccentBarClasses[tone]}`} aria-hidden="true" />
         <div className="flex items-center gap-4">
           {icon ? (
-            <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-[var(--cc-radius)] shadow-sm ${statIconTileClasses[tone]}`}>
+            <span className={`cc-stat-icon flex h-12 w-12 shrink-0 items-center justify-center rounded-xl ${statIconTileClasses[tone]}`}>
               {icon}
             </span>
           ) : null}
           <div className="min-w-0">
             <p className="text-xs font-medium text-[var(--cc-text-muted)] truncate">{label}</p>
             <div className="mt-0.5 flex items-baseline gap-2 flex-wrap">
-              <p className="text-2xl font-bold text-[var(--cc-text)] tabular-nums">{value}</p>
+              <p className="text-2xl font-bold tracking-tight text-[var(--cc-text)] tabular-nums">{value}</p>
               {hint ? <span className="text-xs text-[var(--cc-text-subtle)]">{hint}</span> : null}
             </div>
           </div>
@@ -190,13 +210,13 @@ export function StatCard({
   }
 
   return (
-    <div className="bg-[var(--cc-surface)] border border-[var(--cc-border)] rounded-[var(--cc-radius-lg)] p-5 shadow-[var(--cc-shadow-sm)]">
+    <div className="cc-stat group bg-[var(--cc-surface)] border border-[var(--cc-border)] rounded-[var(--cc-radius-lg)] p-5 shadow-[var(--cc-shadow-sm)] hover:border-brand/30">
       <div className="flex items-center justify-between">
         <p className="text-sm font-medium text-[var(--cc-text-muted)]">{label}</p>
-        {icon ? <span className="text-brand">{icon}</span> : null}
+        {icon ? <span className="cc-stat-icon text-brand">{icon}</span> : null}
       </div>
       <div className="mt-2 flex items-baseline gap-2">
-        <p className="text-3xl font-semibold text-[var(--cc-text)] tabular-nums">{value}</p>
+        <p className="text-3xl font-semibold tracking-tight text-[var(--cc-text)] tabular-nums">{value}</p>
         {hint ? <span className="text-xs text-[var(--cc-text-subtle)]">{hint}</span> : null}
       </div>
     </div>
@@ -217,8 +237,8 @@ export function HeroBanner({
   meta?: ReactNode;
 }) {
   return (
-    <div className="rounded-[var(--cc-radius-lg)] bg-gradient-to-r from-brand to-brand-2 text-white p-6 shadow-[var(--cc-shadow)] mb-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
+    <div className="cc-hero rounded-[var(--cc-radius-lg)] bg-gradient-to-r from-brand via-brand to-brand-2 text-white p-6 shadow-[var(--cc-shadow)] ring-1 ring-white/10 mb-6">
+      <div className="relative flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
           <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
           {description ? <p className="text-sm text-white/80 mt-1">{description}</p> : null}
@@ -226,7 +246,7 @@ export function HeroBanner({
         {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
       </div>
       {meta ? (
-        <div className="mt-5 pt-4 border-t border-white/15 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-white/90">
+        <div className="relative mt-5 pt-4 border-t border-white/15 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-white/90">
           {meta}
         </div>
       ) : null}
@@ -271,7 +291,19 @@ export function PageHeader({ title, description, actions }: { title: string; des
   );
 }
 
-export function Avatar({ name, size = 36 }: { name: string; size?: number }) {
+export function Avatar({ name, size = 36, src }: { name: string; size?: number; src?: string | null }) {
+  if (src) {
+    return (
+      <img
+        src={src}
+        alt={name}
+        width={size}
+        height={size}
+        className="inline-block rounded-full object-cover shrink-0 border border-[var(--cc-border)] bg-[var(--cc-surface-muted)]"
+        style={{ width: size, height: size }}
+      />
+    );
+  }
   const initials = name
     .split(/\s+/)
     .filter(Boolean)
@@ -280,7 +312,7 @@ export function Avatar({ name, size = 36 }: { name: string; size?: number }) {
     .join('');
   return (
     <span
-      className="inline-flex items-center justify-center rounded-full bg-brand/10 text-brand font-semibold"
+      className="inline-flex items-center justify-center rounded-full bg-brand/10 text-brand font-semibold shrink-0"
       style={{ width: size, height: size, fontSize: size * 0.36 }}
       aria-hidden
     >

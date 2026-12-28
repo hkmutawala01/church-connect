@@ -21,9 +21,12 @@ export const selectTenantSchema = z.object({
 });
 export type SelectTenantInput = z.infer<typeof selectTenantSchema>;
 
-export const refreshSchema = z.object({
-  refreshToken: z.string().min(20).optional(),
-});
+export const refreshSchema = z
+  .object({
+    refreshToken: z.string().min(20).optional(),
+  })
+  .optional()
+  .default({});
 
 // ── MFA (TOTP) ─────────────────────────────────────────────────────────────
 

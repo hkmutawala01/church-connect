@@ -4,6 +4,7 @@ import { Avatar, Badge, Card, CardHeader, PageHeader, statusTone } from '@church
 import { getServerSession } from '@/lib/session';
 import { serverApi } from '@/lib/server-api';
 import { MemberActions } from '@/components/member-actions';
+import { MemberPhotoUpload } from '@/components/member-photo-upload';
 
 interface MemberDetail {
   id: string;
@@ -16,6 +17,7 @@ interface MemberDetail {
   address: string | null;
   joinedAt: string | null;
   status: string;
+  photoUrl: string | null;
   notes: string | null;
   branchName: string | null;
   families: { familyId: string; familyName: string; relationship: string }[];
@@ -62,7 +64,7 @@ export default async function MemberDetailPage({ params }: { params: Promise<{ i
       <div className="grid gap-6 lg:grid-cols-3">
         <Card className="p-6">
           <div className="flex items-center gap-4">
-            <Avatar name={`${member.firstName} ${member.lastName}`} size={56} />
+            <Avatar name={`${member.firstName} ${member.lastName}`} size={64} src={member.photoUrl} />
             <div>
               <Badge tone={statusTone(member.status)}>{member.status.replace('_', ' ')}</Badge>
               <p className="text-xs text-[var(--cc-text-subtle)] mt-1.5">
@@ -70,6 +72,7 @@ export default async function MemberDetailPage({ params }: { params: Promise<{ i
               </p>
             </div>
           </div>
+          <MemberPhotoUpload memberId={member.id} hasPhoto={Boolean(member.photoUrl)} />
           <ul className="mt-5 space-y-3 text-sm">
             <li className="flex items-center gap-2 text-[var(--cc-text-muted)]">
               <Phone size={14} /> {member.phone ?? 'No phone'}
