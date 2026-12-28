@@ -290,6 +290,7 @@ export function createApiClient(options: ApiClientOptions) {
             phone: string | null;
             email: string | null;
             joinedAt: string | null;
+            photoUrl: string | null;
             branchId: string | null;
             branchName: string | null;
           }>

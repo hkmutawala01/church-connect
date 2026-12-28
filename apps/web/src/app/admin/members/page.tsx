@@ -3,7 +3,7 @@ import { redirect } from 'next/navigation';
 import { Mail, Phone, Plus, Search, Users } from 'lucide-react';
 import { getServerSession } from '@/lib/session';
 import { serverApi } from '@/lib/server-api';
-import { Badge, Button, buttonClasses, Card, CardHeader, DataTable, Input, Pagination, PageHeader, StatCard, statusTone } from '@church-connect/ui';
+import { Avatar, Badge, Button, buttonClasses, Card, CardHeader, DataTable, Input, Pagination, PageHeader, StatCard, statusTone } from '@church-connect/ui';
 
 export const metadata = { title: 'Members' };
 
@@ -102,8 +102,9 @@ export default async function MembersPage({
                   key: 'name',
                   header: 'Name',
                   render: (row) => (
-                    <Link href={`/admin/members/${row.id}`} className="font-medium text-brand hover:underline">
-                      {row.firstName} {row.lastName}
+                    <Link href={`/admin/members/${row.id}`} className="flex items-center gap-3 font-medium text-brand hover:underline">
+                      <Avatar name={`${row.firstName} ${row.lastName}`} size={34} src={row.photoUrl} />
+                      <span>{row.firstName} {row.lastName}</span>
                     </Link>
                   ),
                 },

@@ -77,6 +77,7 @@ export class MembersService {
           phone: members.phone,
           email: members.email,
           joinedAt: members.joinedAt,
+          photoUrl: members.photoUrl,
           branchId: members.branchId,
           branchName: branches.name,
         })
