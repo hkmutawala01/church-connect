@@ -1,8 +1,8 @@
 import { redirect } from 'next/navigation';
-import { ShieldCheck } from 'lucide-react';
+import { Baby, DoorOpen, ShieldCheck, UserCheck } from 'lucide-react';
 import { getServerSession } from '@/lib/session';
 import { serverApi } from '@/lib/server-api';
-import { Badge, Card, CardHeader, DataTable, PageHeader } from '@church-connect/ui';
+import { Badge, Card, CardHeader, DataTable, PageHeader, StatCard } from '@church-connect/ui';
 import { CheckinBoard } from '@/components/checkin-board';
 
 export const metadata = { title: 'Children' };
@@ -55,6 +55,25 @@ export default async function ChildrenPage() {
         title="Children's ministry"
         description="Secure registry: guardians, classrooms, media consent and check-in."
       />
+
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4 mb-6">
+        <StatCard label="Registered children" value={rows.length} icon={<Baby size={20} />} tone="info" variant="solid" />
+        <StatCard
+          label="Checked in today"
+          value={(checkins.items as CheckinRow[]).filter((c) => !c.checkedOutAt).length}
+          icon={<UserCheck size={20} />}
+          tone="success"
+          variant="solid"
+        />
+        <StatCard label="Classrooms" value={classrooms.items.length} icon={<DoorOpen size={20} />} tone="purple" variant="solid" />
+        <StatCard
+          label="Media consented"
+          value={rows.filter((c) => c.mediaConsent === 'granted').length}
+          icon={<ShieldCheck size={20} />}
+          tone="warning"
+          variant="solid"
+        />
+      </div>
 
       <div className="grid gap-4 sm:grid-cols-3">
         {classrooms.items.map((classroom) => (

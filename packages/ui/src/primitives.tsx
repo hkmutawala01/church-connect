@@ -108,18 +108,87 @@ export function statusTone(status: string): BadgeTone {
   }
 }
 
+export type StatTone = 'brand' | 'success' | 'warning' | 'danger' | 'info' | 'purple';
+
+const statIconTileClasses: Record<StatTone, string> = {
+  brand: 'bg-brand text-white',
+  success: 'bg-emerald-600 text-white',
+  warning: 'bg-amber-500 text-white',
+  danger: 'bg-rose-600 text-white',
+  info: 'bg-blue-600 text-white',
+  purple: 'bg-violet-600 text-white',
+};
+
+const statSolidClasses: Record<StatTone, string> = {
+  brand: 'bg-gradient-to-br from-brand to-brand-2 text-white',
+  success: 'bg-gradient-to-br from-emerald-500 to-emerald-600 text-white',
+  warning: 'bg-gradient-to-br from-amber-500 to-amber-600 text-white',
+  danger: 'bg-gradient-to-br from-rose-500 to-rose-600 text-white',
+  info: 'bg-gradient-to-br from-blue-500 to-blue-600 text-white',
+  purple: 'bg-gradient-to-br from-violet-500 to-violet-600 text-white',
+};
+
 export function StatCard({
   label,
   value,
   hint,
   icon,
+  tone,
+  variant = 'surface',
 }: {
   label: string;
   value: ReactNode;
   /** Subtle line under the value — text or a delta chip. */
   hint?: ReactNode;
   icon?: ReactNode;
+  /** Optional semantic color accent for the icon badge or solid card background. */
+  tone?: StatTone;
+  /** 'surface' (default, white/dark card) or 'solid' (high-emphasis colored KPI card). */
+  variant?: 'surface' | 'solid';
 }) {
+  if (variant === 'solid') {
+    const resolvedTone = tone ?? 'brand';
+    return (
+      <div className={`rounded-[var(--cc-radius-lg)] p-5 shadow-[var(--cc-shadow)] transition hover:shadow-[var(--cc-shadow-lg)] ${statSolidClasses[resolvedTone]}`}>
+        <div className="flex items-center gap-4">
+          {icon ? (
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[var(--cc-radius)] bg-white/20 text-white">
+              {icon}
+            </span>
+          ) : null}
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-white/85 truncate">{label}</p>
+            <div className="mt-1 flex items-baseline gap-2">
+              <p className="text-2xl font-bold text-white tabular-nums">{value}</p>
+              {hint ? <span className="text-xs text-white/80">{hint}</span> : null}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (tone) {
+    return (
+      <div className="bg-[var(--cc-surface)] border border-[var(--cc-border)] rounded-[var(--cc-radius-lg)] p-5 shadow-[var(--cc-shadow-sm)] transition hover:shadow-[var(--cc-shadow)]">
+        <div className="flex items-center gap-4">
+          {icon ? (
+            <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-[var(--cc-radius)] shadow-sm ${statIconTileClasses[tone]}`}>
+              {icon}
+            </span>
+          ) : null}
+          <div className="min-w-0">
+            <p className="text-xs font-medium text-[var(--cc-text-muted)] truncate">{label}</p>
+            <div className="mt-0.5 flex items-baseline gap-2 flex-wrap">
+              <p className="text-2xl font-bold text-[var(--cc-text)] tabular-nums">{value}</p>
+              {hint ? <span className="text-xs text-[var(--cc-text-subtle)]">{hint}</span> : null}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="bg-[var(--cc-surface)] border border-[var(--cc-border)] rounded-[var(--cc-radius-lg)] p-5 shadow-[var(--cc-shadow-sm)]">
       <div className="flex items-center justify-between">
@@ -130,6 +199,37 @@ export function StatCard({
         <p className="text-3xl font-semibold text-[var(--cc-text)] tabular-nums">{value}</p>
         {hint ? <span className="text-xs text-[var(--cc-text-subtle)]">{hint}</span> : null}
       </div>
+    </div>
+  );
+}
+
+export function HeroBanner({
+  title,
+  description,
+  actions,
+  meta,
+}: {
+  title: string;
+  description?: string;
+  /** Quick-action pills rendered on the right side of the banner. */
+  actions?: ReactNode;
+  /** Optional status/summary strip rendered along the bottom of the banner. */
+  meta?: ReactNode;
+}) {
+  return (
+    <div className="rounded-[var(--cc-radius-lg)] bg-gradient-to-r from-brand to-brand-2 text-white p-6 shadow-[var(--cc-shadow)] mb-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0">
+          <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
+          {description ? <p className="text-sm text-white/80 mt-1">{description}</p> : null}
+        </div>
+        {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
+      </div>
+      {meta ? (
+        <div className="mt-5 pt-4 border-t border-white/15 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-white/90">
+          {meta}
+        </div>
+      ) : null}
     </div>
   );
 }

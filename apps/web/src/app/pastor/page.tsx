@@ -2,7 +2,7 @@ import { redirect } from 'next/navigation';
 import { CalendarDays, Check, Church, HeartHandshake, MessageSquare, TrendingUp, Users } from 'lucide-react';
 import { getServerSession } from '@/lib/session';
 import { serverApi } from '@/lib/server-api';
-import { Avatar, Badge, Card, CardHeader, PageHeader, StatCard } from '@church-connect/ui';
+import { Avatar, Badge, Card, CardHeader, StatCard } from '@church-connect/ui';
 import { BarList, Delta, HealthRing } from '@/components/charts';
 
 export const metadata = { title: 'Leadership overview' };
@@ -81,25 +81,29 @@ export default async function PastorOverview() {
         <StatCard
           label="Congregation"
           value={dashboard.members.total}
-          icon={<Users size={18} />}
+          icon={<Users size={20} />}
+          tone="brand"
           hint={dashboard.members.newMembersDeltaPct == null ? undefined : <Delta pct={dashboard.members.newMembersDeltaPct} />}
         />
         <StatCard
           label="Attendance Rate"
           value={dashboard.attendance.ratePct == null ? '—' : `${dashboard.attendance.ratePct}%`}
-          icon={<TrendingUp size={18} />}
+          icon={<TrendingUp size={20} />}
+          tone="info"
           hint={<span className="text-xs text-[var(--cc-text-subtle)]">avg last 4 services</span>}
         />
         <StatCard
           label="Care Cases"
           value={openCases.length}
-          icon={<HeartHandshake size={18} />}
+          icon={<HeartHandshake size={20} />}
+          tone="purple"
           hint={<span className="text-xs text-[var(--cc-text-subtle)]">confidential — pastoral team</span>}
         />
         <StatCard
           label="Prayer Requests"
           value={prayers.items.length}
-          icon={<MessageSquare size={18} />}
+          icon={<MessageSquare size={20} />}
+          tone="warning"
           hint={<span className="text-xs text-[var(--cc-text-subtle)]">open</span>}
         />
       </div>

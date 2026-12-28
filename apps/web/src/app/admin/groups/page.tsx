@@ -3,7 +3,7 @@ import { redirect } from 'next/navigation';
 import { Users } from 'lucide-react';
 import { getServerSession } from '@/lib/session';
 import { serverApi } from '@/lib/server-api';
-import { Badge, Card, CardHeader, EmptyState, PageHeader } from '@church-connect/ui';
+import { Badge, Card, CardHeader, EmptyState, PageHeader, StatCard } from '@church-connect/ui';
 
 export const metadata = { title: 'Small groups' };
 
@@ -22,6 +22,16 @@ export default async function GroupsPage() {
         title="Small groups"
         description="Fellowships and care groups meeting through the week."
       />
+
+      <div className="grid gap-4 sm:grid-cols-2 mb-6">
+        <StatCard label="Small groups" value={groups.items.length} icon={<Users size={20} />} tone="info" />
+        <StatCard
+          label="Members in groups"
+          value={groups.items.reduce((sum, g) => sum + g.memberCount, 0)}
+          icon={<Users size={20} />}
+          tone="success"
+        />
+      </div>
 
       <Card>
         <CardHeader

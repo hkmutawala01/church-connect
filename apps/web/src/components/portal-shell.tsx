@@ -1,13 +1,15 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
+  Archive,
   BarChart3,
   Building2,
   CalendarDays,
   ClipboardList,
+  FileText,
   GraduationCap,
   HandHeart,
   HeartHandshake,
@@ -16,11 +18,14 @@ import {
   LogOut,
   Menu,
   MessageSquare,
+  Moon,
   Music4,
   Receipt,
   Settings,
   ShieldCheck,
+  Sun,
   Ticket,
+  UserCog,
   Users,
   Wallet,
   X,
@@ -40,6 +45,9 @@ const ICONS: Record<string, LucideIcon> = {
   giving: Wallet,
   finance: Receipt,
   members: Users,
+  users: Users,
+  staff: UserCog,
+  archive: Archive,
   attendance: ClipboardList,
   events: CalendarDays,
   pastoral: HeartHandshake,
@@ -49,6 +57,7 @@ const ICONS: Record<string, LucideIcon> = {
   worship: Music4,
   discipleship: GraduationCap,
   reports: BarChart3,
+  export: FileText,
   settings: Settings,
   tenants: Building2,
   tickets: Ticket,
@@ -76,6 +85,22 @@ export function PortalShell({
   const pathname = usePathname();
   const router = useRouter();
   const [open, setOpen] = useState(false);
+  const [theme, setTheme] = useState<'light' | 'dark'>('light');
+
+  useEffect(() => {
+    const saved = window.localStorage.getItem('cc-theme');
+    if (saved === 'dark') {
+      document.documentElement.dataset.theme = 'dark';
+      setTheme('dark');
+    }
+  }, []);
+
+  function toggleTheme() {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    document.documentElement.dataset.theme = next;
+    window.localStorage.setItem('cc-theme', next);
+  }
 
   async function logout() {
     await fetch('/api/v1/auth/logout', { method: 'POST' }).catch(() => undefined);
@@ -106,12 +131,15 @@ export function PortalShell({
               key={item.href}
               href={item.href}
               onClick={() => setOpen(false)}
-              className={`flex items-center gap-3 px-3 py-2 rounded-[var(--cc-radius)] text-sm transition ${
+              className={`relative flex items-center gap-3 px-3 py-2 rounded-[var(--cc-radius)] text-sm transition ${
                 active
                   ? 'bg-brand/10 text-brand font-medium'
                   : 'text-[var(--cc-text-muted)] hover:bg-[var(--cc-surface-muted)]'
               }`}
             >
+              {active ? (
+                <span className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-full bg-accent" aria-hidden="true" />
+              ) : null}
               <Icon size={17} />
               {item.label}
             </Link>
@@ -125,6 +153,14 @@ export function PortalShell({
             <p className="text-xs text-[var(--cc-text-subtle)] truncate">{userEmail}</p>
           </div>
           <div className="flex items-center gap-1">
+            <button
+              onClick={toggleTheme}
+              title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              className="p-2 rounded-[var(--cc-radius-sm)] text-[var(--cc-text-muted)] hover:bg-[var(--cc-surface-muted)] hover:text-brand transition"
+            >
+              {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+            </button>
             <Link
               href="/account/security"
               title="Account security (two-factor authentication)"

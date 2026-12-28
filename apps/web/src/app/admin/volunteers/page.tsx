@@ -1,8 +1,8 @@
 import { redirect } from 'next/navigation';
-import { CalendarClock } from 'lucide-react';
+import { CalendarClock, UserCheck, Users } from 'lucide-react';
 import { getServerSession } from '@/lib/session';
 import { serverApi } from '@/lib/server-api';
-import { Badge, Card, CardHeader, DataTable, EmptyState, PageHeader, statusTone } from '@church-connect/ui';
+import { Badge, Card, CardHeader, DataTable, EmptyState, PageHeader, StatCard, statusTone } from '@church-connect/ui';
 
 export const metadata = { title: 'Volunteers' };
 
@@ -22,6 +22,12 @@ export default async function VolunteersPage() {
         title="Volunteers"
         description="The serving heart of the church — enlist people from their member records and schedule their shifts."
       />
+
+      <div className="grid gap-4 sm:grid-cols-3 mb-6">
+        <StatCard label="Total volunteers" value={volunteers.items.length} icon={<Users size={20} />} tone="info" />
+        <StatCard label="Active" value={volunteers.items.filter((v) => v.status === 'active').length} icon={<UserCheck size={20} />} tone="success" />
+        <StatCard label="Upcoming shifts" value={shifts.items.length} icon={<CalendarClock size={20} />} tone="warning" />
+      </div>
 
       <Card>
         <CardHeader title={`Volunteer directory (${volunteers.items.length})`} />

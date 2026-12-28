@@ -1,9 +1,9 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
-import { Plus, Search } from 'lucide-react';
+import { Mail, Phone, Plus, Search, Users } from 'lucide-react';
 import { getServerSession } from '@/lib/session';
 import { serverApi } from '@/lib/server-api';
-import { Badge, Button, buttonClasses, Card, CardHeader, DataTable, Input, Pagination, PageHeader, statusTone } from '@church-connect/ui';
+import { Badge, Button, buttonClasses, Card, CardHeader, DataTable, Input, Pagination, PageHeader, StatCard, statusTone } from '@church-connect/ui';
 
 export const metadata = { title: 'Members' };
 
@@ -47,6 +47,15 @@ export default async function MembersPage({
           </a>
         }
       />
+
+      {result ? (
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4 mb-6">
+          <StatCard label="Total in register" value={result.total} icon={<Users size={20} />} tone="info" variant="solid" />
+          <StatCard label="On this page" value={result.items.length} icon={<Users size={20} />} tone="brand" />
+          <StatCard label="With phone" value={result.items.filter((m) => Boolean(m.phone)).length} icon={<Phone size={20} />} tone="success" />
+          <StatCard label="With email" value={result.items.filter((m) => Boolean(m.email)).length} icon={<Mail size={20} />} tone="purple" />
+        </div>
+      ) : null}
 
       <Card>
         <CardHeader

@@ -1,8 +1,9 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
+import { CalendarCheck, ClipboardList, TrendingUp } from 'lucide-react';
 import { getServerSession } from '@/lib/session';
 import { serverApi } from '@/lib/server-api';
-import { buttonClasses, Card, CardHeader, DataTable, PageHeader } from '@church-connect/ui';
+import { buttonClasses, Card, CardHeader, DataTable, PageHeader, StatCard } from '@church-connect/ui';
 
 export const metadata = { title: 'Attendance' };
 
@@ -28,6 +29,17 @@ export default async function AttendancePage() {
           </a>
         }
       />
+
+      <div className="grid gap-4 sm:grid-cols-3 mb-6">
+        <StatCard label="Sessions recorded" value={sessions?.items.length ?? 0} icon={<ClipboardList size={20} />} tone="info" />
+        <StatCard
+          label="Latest total"
+          value={mainTrend?.sessions.length ? mainTrend.sessions[mainTrend.sessions.length - 1].total : '—'}
+          icon={<TrendingUp size={20} />}
+          tone="success"
+        />
+        <StatCard label="Services tracked" value={trends?.services.length ?? 0} icon={<CalendarCheck size={20} />} tone="brand" />
+      </div>
 
       {mainTrend && mainTrend.sessions.length > 1 ? (
         <Card className="mb-6 p-6">

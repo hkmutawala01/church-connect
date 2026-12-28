@@ -1,4 +1,5 @@
 import { redirect } from 'next/navigation';
+import { Clock, Megaphone, Send } from 'lucide-react';
 import { getServerSession } from '@/lib/session';
 import { serverApi } from '@/lib/server-api';
 import { Badge, Card, CardHeader, DataTable, PageHeader, StatCard } from '@church-connect/ui';
@@ -44,9 +45,9 @@ export default async function CommsPage() {
       />
 
       <div className="grid gap-4 sm:grid-cols-3">
-        <StatCard label="Job queue" value={jobs.queued} hint={`${jobs.processing} processing · ${jobs.failed} failed`} />
-        <StatCard label="Campaigns sent" value={campaigns.items.filter((c) => c.status === 'sent').length} />
-        <StatCard label="Announcements" value={announcements.items.length} />
+        <StatCard label="Job queue" value={jobs.queued} icon={<Clock size={20} />} tone="warning" hint={`${jobs.processing} processing · ${jobs.failed} failed`} />
+        <StatCard label="Campaigns sent" value={campaigns.items.filter((c) => c.status === 'sent').length} icon={<Send size={20} />} tone="success" />
+        <StatCard label="Announcements" value={announcements.items.length} icon={<Megaphone size={20} />} tone="info" />
       </div>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-2">

@@ -81,30 +81,34 @@ export default async function AdminDashboard() {
         <StatCard
           label="Total Members"
           value={formatMoney(summary.members.total)}
-          icon={<Users size={18} />}
+          icon={<Users size={20} />}
+          tone="brand"
           hint={summary.members.newMembersDeltaPct == null ? undefined : <Delta pct={summary.members.newMembersDeltaPct} />}
         />
         <StatCard
           label="New Visitors"
           value={summary.members.newVisitors30Days}
-          icon={<UserPlus size={18} />}
+          icon={<UserPlus size={20} />}
+          tone="info"
           hint={<span className="text-xs text-[var(--cc-text-subtle)]">last 30 days</span>}
         />
         <StatCard
           label="New Members"
           value={summary.members.newLast30Days}
-          icon={<Church size={18} />}
+          icon={<Church size={20} />}
+          tone="success"
           hint={summary.members.newMembersDeltaPct == null ? undefined : <Delta pct={summary.members.newMembersDeltaPct} />}
         />
         {canSeeGiving && giving ? (
           <StatCard
             label={`Total Giving (${giving.currency})`}
             value={formatMoney(giving.totalLast30Days)}
-            icon={<HandCoins size={18} />}
+            icon={<HandCoins size={20} />}
+            tone="warning"
             hint={giving.deltaPct == null ? undefined : <Delta pct={giving.deltaPct} />}
           />
         ) : (
-          <StatCard label="Branches" value={summary.branches.total} icon={<Building2 size={18} />} />
+          <StatCard label="Branches" value={summary.branches.total} icon={<Building2 size={20} />} tone="purple" />
         )}
       </div>
 

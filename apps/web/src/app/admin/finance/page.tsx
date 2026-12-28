@@ -1,8 +1,9 @@
+import Link from 'next/link';
 import { redirect } from 'next/navigation';
-import { CheckCircle2, XCircle } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, CheckCircle2, XCircle } from 'lucide-react';
 import { getServerSession } from '@/lib/session';
 import { serverApi } from '@/lib/server-api';
-import { Card, CardHeader, DataTable, PageHeader } from '@church-connect/ui';
+import { Card, CardHeader, DataTable, HeroBanner, StatCard } from '@church-connect/ui';
 import { formatMoney, toMinorUnits } from '@church-connect/validation';
 
 export const metadata = { title: 'Accounting' };
@@ -13,13 +14,74 @@ export default async function FinancePage() {
   const api = await serverApi();
 
   const trial = await api.accounting.trialBalance().catch(() => null);
+  const monthLabel = new Intl.DateTimeFormat('en-KE', { month: 'long', year: 'numeric' }).format(new Date());
 
   return (
     <div>
-      <PageHeader
-        title="Accounting"
+      <HeroBanner
+        title="Financial Dashboard"
         description="Chart of accounts and the double-entry ledger. Posted entries are immutable — corrections are reversals."
+        actions={
+          <>
+            <Link
+              href="/admin/finance/journal"
+              className="inline-flex items-center rounded-[var(--cc-radius)] bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs font-medium text-white transition"
+            >
+              Journal
+            </Link>
+            <Link
+              href="/admin/finance/expenses"
+              className="inline-flex items-center rounded-[var(--cc-radius)] bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs font-medium text-white transition"
+            >
+              Expenses
+            </Link>
+            <Link
+              href="/admin/finance/bank"
+              className="inline-flex items-center rounded-[var(--cc-radius)] bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs font-medium text-white transition"
+            >
+              Bank
+            </Link>
+            <Link
+              href="/admin/giving"
+              className="inline-flex items-center rounded-[var(--cc-radius)] bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs font-medium text-white transition"
+            >
+              Giving
+            </Link>
+          </>
+        }
+        meta={
+          <>
+            <span className="rounded-[var(--cc-radius-sm)] bg-white/15 px-2.5 py-1 text-xs font-medium">{monthLabel}</span>
+            <span>
+              Ledger Health:{' '}
+              <strong className="font-semibold text-white">
+                {trial ? (trial.balanced ? 'Balanced' : 'Out of balance') : 'Unavailable'}
+              </strong>
+            </span>
+          </>
+        }
       />
+
+      <div className="grid gap-4 sm:grid-cols-3 mb-6">
+        <StatCard
+          label="Total Debits"
+          value={formatMoney(toMinorUnits(trial?.totalDebit ?? '0'))}
+          icon={<ArrowDownLeft size={20} />}
+          tone="info"
+        />
+        <StatCard
+          label="Total Credits"
+          value={formatMoney(toMinorUnits(trial?.totalCredit ?? '0'))}
+          icon={<ArrowUpRight size={20} />}
+          tone="success"
+        />
+        <StatCard
+          label="Ledger Status"
+          value={trial ? (trial.balanced ? 'Balanced' : 'Check') : '—'}
+          icon={trial?.balanced ? <CheckCircle2 size={20} /> : <XCircle size={20} />}
+          tone={trial?.balanced ? 'success' : 'danger'}
+        />
+      </div>
 
       <Card>
         <CardHeader

@@ -1,7 +1,8 @@
 import { redirect } from 'next/navigation';
+import { CheckCircle2, Headphones, Mic2 } from 'lucide-react';
 import { getServerSession } from '@/lib/session';
 import { serverApi } from '@/lib/server-api';
-import { Badge, Card, CardHeader, DataTable, PageHeader } from '@church-connect/ui';
+import { Badge, Card, CardHeader, DataTable, PageHeader, StatCard } from '@church-connect/ui';
 import { PublishSermonButton, NewSermonForm } from '@/components/sermon-actions';
 
 export const metadata = { title: 'Sermons' };
@@ -34,6 +35,11 @@ export default async function SermonsPage() {
         description="Publish sermon recordings to the public archive."
         actions={canWrite ? <NewSermonForm /> : null}
       />
+      <div className="grid gap-4 sm:grid-cols-3 mb-6">
+        <StatCard label="Total sermons" value={rows.length} icon={<Mic2 size={20} />} tone="brand" />
+        <StatCard label="Published" value={rows.filter((r) => r.status === 'published').length} icon={<CheckCircle2 size={20} />} tone="success" />
+        <StatCard label="With audio" value={rows.filter((r) => r.hasAudio).length} icon={<Headphones size={20} />} tone="info" />
+      </div>
       <Card>
         <CardHeader title={`${rows.length} sermons`} description="Drafts stay private; published sermons appear on the public site" />
         <DataTable<SermonRow>

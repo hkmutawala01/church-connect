@@ -1,7 +1,9 @@
+import Link from 'next/link';
 import { redirect } from 'next/navigation';
+import { HeartHandshake, Layers, Users } from 'lucide-react';
 import { getServerSession } from '@/lib/session';
 import { serverApi } from '@/lib/server-api';
-import { Badge, Card, CardHeader, PageHeader } from '@church-connect/ui';
+import { Badge, Card, CardHeader, HeroBanner, PageHeader, StatCard } from '@church-connect/ui';
 
 export const metadata = { title: 'Analytics' };
 
@@ -61,10 +63,31 @@ export default async function AnalyticsPage() {
 
   return (
     <div>
-      <PageHeader
-        title="Analytics"
+      <HeroBanner
+        title="Analytics Dashboard"
         description="Aggregated, permission-gated trends. Individual records stay restricted."
+        actions={
+          <Link
+            href="/admin/reports"
+            className="inline-flex items-center rounded-[var(--cc-radius)] bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs font-medium text-white transition"
+          >
+            Export CSVs
+          </Link>
+        }
+        meta={
+          <>
+            <span>{analytics.memberGrowth.length} months membership data</span>
+            <span>{analytics.givingTrend.length} months giving data</span>
+            <span>{analytics.attendanceTrend.length} months attendance data</span>
+          </>
+        }
       />
+
+      <div className="grid gap-4 sm:grid-cols-3 mb-6">
+        <StatCard label="In small groups" value={analytics.engagement.group_members} icon={<Users size={20} />} tone="info" />
+        <StatCard label="In ministries" value={analytics.engagement.ministry_members} icon={<Layers size={20} />} tone="purple" />
+        <StatCard label="Volunteers" value={analytics.engagement.volunteers} icon={<HeartHandshake size={20} />} tone="success" />
+      </div>
 
       <div className="grid gap-6 lg:grid-cols-3 mb-6">
         <Card>

@@ -1,9 +1,9 @@
 import { redirect } from 'next/navigation';
-import { Activity, Building2, CheckCircle2, Church, Users, Wallet } from 'lucide-react';
+import { Activity, Building2, CheckCircle2, Church, Wallet } from 'lucide-react';
 import { getServerSession } from '@/lib/session';
 import { serverApi } from '@/lib/server-api';
 import { Badge, Card, CardHeader, PageHeader, StatCard, statusTone } from '@church-connect/ui';
-import { ChartLegend, Delta, DonutChart, LineChart, SERIES } from '@/components/charts';
+import { ChartLegend, DonutChart, LineChart, SERIES } from '@/components/charts';
 
 export const metadata = { title: 'Platform overview' };
 
@@ -57,25 +57,29 @@ export default async function PlatformOverview() {
         <StatCard
           label="Total Churches"
           value={overview.tenants.total}
-          icon={<Church size={18} />}
+          icon={<Church size={20} />}
+          tone="brand"
           hint={<span className="text-xs text-[var(--cc-text-subtle)]">{overview.tenants.active} active</span>}
         />
         <StatCard
           label="Active Churches"
           value={overview.tenants.active}
-          icon={<CheckCircle2 size={18} />}
+          icon={<CheckCircle2 size={20} />}
+          tone="success"
           hint={<span className="text-xs text-[var(--cc-text-subtle)]">serving now</span>}
         />
         <StatCard
           label="Pending Onboarding"
           value={overview.tenants.pending}
-          icon={<Building2 size={18} />}
+          icon={<Building2 size={20} />}
+          tone="warning"
           hint={<span className="text-xs text-[var(--cc-text-subtle)]">awaiting approval</span>}
         />
         <StatCard
           label={`MRR (${overview.mrr.currency})`}
           value={formatMoney(overview.mrr.total)}
-          icon={<Wallet size={18} />}
+          icon={<Wallet size={20} />}
+          tone="info"
           hint={
             <span className="text-xs text-[var(--cc-text-subtle)]">
               {overview.mrr.activeSubscriptions} subscription{overview.mrr.activeSubscriptions === 1 ? '' : 's'}

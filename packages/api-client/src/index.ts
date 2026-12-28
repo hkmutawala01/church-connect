@@ -1298,6 +1298,66 @@ export function createApiClient(options: ApiClientOptions) {
           engagement: { group_members: number; ministry_members: number; volunteers: number };
         }>('/analytics/overview'),
     },
+
+    staff: {
+      list: () =>
+        request<{
+          items: {
+            userId: string;
+            email: string;
+            firstName: string | null;
+            lastName: string | null;
+            status: string;
+            membershipStatus: string;
+            isOwner: boolean;
+            mfaEnabled: boolean;
+            roleKey: string | null;
+            roleName: string | null;
+            joinedAt: string;
+          }[];
+        }>('/staff'),
+      roles: () =>
+        request<{ items: { id: string; key: string; name: string; description: string | null }[] }>('/staff/roles'),
+      invites: () =>
+        request<{
+          items: {
+            id: string;
+            email: string;
+            roleKey: string | null;
+            roleName: string | null;
+            expiresAt: string;
+            acceptedAt: string | null;
+            createdAt: string;
+          }[];
+        }>('/staff/invites'),
+      createInvite: (body: { email: string; roleKey: string }) =>
+        request<{ id: string; email: string; roleKey: string; expiresAt: string; token?: string }>('/staff/invites', {
+          method: 'POST',
+          body,
+        }),
+      revokeInvite: (id: string) => request<{ ok: true }>(`/staff/invites/${id}`, { method: 'DELETE' }),
+      changeRole: (userId: string, body: { roleKey: string }) =>
+        request<{ ok: true }>(`/staff/${userId}/role`, { method: 'PATCH', body }),
+      setStatus: (userId: string, status: 'active' | 'suspended') =>
+        request<{ ok: true }>(`/staff/${userId}/status`, { method: 'PATCH', body: { status } }),
+      deactivate: (userId: string) => request<{ ok: true }>(`/staff/${userId}`, { method: 'DELETE' }),
+      dataRequests: () =>
+        request<{
+          items: {
+            id: string;
+            userId: string;
+            requestType: string;
+            status: string;
+            note: string | null;
+            createdAt: string;
+            resolvedAt: string | null;
+          }[];
+        }>('/staff/data-requests'),
+      exportDataRequest: (id: string) => request<Record<string, unknown>>(`/staff/data-requests/${id}/export`, { method: 'POST' }),
+      eraseDataRequest: (id: string) => request<{ ok: true }>(`/staff/data-requests/${id}/erase`, { method: 'POST' }),
+      resolveDataRequest: (id: string, body: { status: 'in_progress' | 'completed' | 'rejected'; note?: string }) =>
+        request<{ id: string; status: string }>(`/staff/data-requests/${id}`, { method: 'PATCH', body }),
+    },
   };
 }
 

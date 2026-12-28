@@ -1,7 +1,8 @@
 import { redirect } from 'next/navigation';
+import { CheckCircle2, Clock, Repeat, Users } from 'lucide-react';
 import { getServerSession } from '@/lib/session';
 import { serverApi } from '@/lib/server-api';
-import { Card, CardHeader, DataTable, PageHeader } from '@church-connect/ui';
+import { Card, CardHeader, DataTable, PageHeader, StatCard } from '@church-connect/ui';
 import { FollowupQueue } from '@/components/followup-queue';
 import { RecordVisitForm } from '@/components/record-visit-form';
 
@@ -31,6 +32,11 @@ export default async function VisitorsPage() {
   ]);
 
   const visitorRows: VisitorRow[] = visitors?.items ?? [];
+  const followupRows = followups?.items ?? [];
+  const totalVisitors = visitors?.total ?? visitorRows.length;
+  const returningVisitors = visitorRows.filter((v) => v.visitCount > 1).length;
+  const pendingFollowups = followupRows.filter((f) => f.status === 'pending').length;
+  const completedFollowups = followupRows.filter((f) => f.status === 'completed').length;
 
   return (
     <div>
@@ -39,6 +45,13 @@ export default async function VisitorsPage() {
         description="Every guest matters — record visits and complete follow-ups."
         actions={<RecordVisitForm services={services.items.map((s) => ({ id: s.id, name: s.name }))} />}
       />
+
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4 mb-6">
+        <StatCard label="Total visitors" value={totalVisitors} icon={<Users size={20} />} tone="info" variant="solid" />
+        <StatCard label="Returning guests" value={returningVisitors} icon={<Repeat size={20} />} tone="success" variant="solid" />
+        <StatCard label="In follow-up" value={pendingFollowups} icon={<Clock size={20} />} tone="warning" variant="solid" />
+        <StatCard label="Follow-ups done" value={completedFollowups} icon={<CheckCircle2 size={20} />} tone="purple" variant="solid" />
+      </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
         <FollowupQueue followups={followups?.items ?? []} />

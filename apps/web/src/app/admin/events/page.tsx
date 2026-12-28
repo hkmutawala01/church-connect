@@ -1,9 +1,9 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
-import { CalendarDays, MapPin } from 'lucide-react';
+import { CalendarDays, Globe, MapPin, Users } from 'lucide-react';
 import { getServerSession } from '@/lib/session';
 import { serverApi } from '@/lib/server-api';
-import { Badge, Card, CardHeader, PageHeader, statusTone } from '@church-connect/ui';
+import { Badge, Card, PageHeader, StatCard, statusTone } from '@church-connect/ui';
 
 export const metadata = { title: 'Events' };
 
@@ -23,10 +23,17 @@ export default async function EventsPage() {
   const api = await serverApi();
 
   const events = await api.events.list('upcoming').catch(() => ({ items: [] }));
+  const totalRegistered = events.items.reduce((sum, e) => sum + e.registrationCount, 0);
+  const publicCount = events.items.filter((e) => e.isPublic).length;
 
   return (
     <div>
       <PageHeader title="Events" description="Upcoming church activities and registrations." />
+      <div className="grid gap-4 sm:grid-cols-3 mb-6">
+        <StatCard label="Upcoming events" value={events.items.length} icon={<CalendarDays size={20} />} tone="info" />
+        <StatCard label="Total registered" value={totalRegistered} icon={<Users size={20} />} tone="success" />
+        <StatCard label="Public events" value={publicCount} icon={<Globe size={20} />} tone="purple" />
+      </div>
       <div className="grid gap-4 md:grid-cols-2">
         {events.items.map((event) => (
           <Link key={event.id} href={`/admin/events/${event.id}`}>

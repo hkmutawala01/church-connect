@@ -1,8 +1,9 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
+import { Layers, Users } from 'lucide-react';
 import { getServerSession } from '@/lib/session';
 import { serverApi } from '@/lib/server-api';
-import { Badge, Card, CardHeader, PageHeader } from '@church-connect/ui';
+import { Badge, Card, CardHeader, PageHeader, StatCard } from '@church-connect/ui';
 
 export const metadata = { title: 'Ministries' };
 
@@ -19,6 +20,16 @@ export default async function MinistriesPage() {
         title="Ministries"
         description="Departments and their serving teams. Small groups have their own directory."
       />
+
+      <div className="grid gap-4 sm:grid-cols-2 mb-6">
+        <StatCard label="Ministries" value={ministries.items.length} icon={<Layers size={20} />} tone="brand" />
+        <StatCard
+          label="Total serving"
+          value={ministries.items.reduce((sum, m) => sum + m.memberCount, 0)}
+          icon={<Users size={20} />}
+          tone="success"
+        />
+      </div>
 
       <Card>
         <CardHeader

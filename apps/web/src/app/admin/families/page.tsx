@@ -1,8 +1,9 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
+import { Home, Users } from 'lucide-react';
 import { getServerSession } from '@/lib/session';
 import { serverApi } from '@/lib/server-api';
-import { Card, CardHeader, DataTable, Pagination, PageHeader } from '@church-connect/ui';
+import { Card, CardHeader, DataTable, Pagination, PageHeader, StatCard } from '@church-connect/ui';
 
 export const metadata = { title: 'Families' };
 
@@ -22,6 +23,12 @@ export default async function FamiliesPage({
   return (
     <div>
       <PageHeader title="Families" description="Households and their relationships." />
+      {families ? (
+        <div className="grid gap-4 sm:grid-cols-2 mb-6">
+          <StatCard label="Total families" value={families.total} icon={<Home size={20} />} tone="brand" />
+          <StatCard label="Showing on page" value={families.items.length} icon={<Users size={20} />} tone="info" />
+        </div>
+      ) : null}
       <Card>
         <CardHeader title={`${families?.total ?? 0} families`} />
         {families ? (
