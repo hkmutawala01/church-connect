@@ -4,6 +4,8 @@ import { getServerSession } from '@/lib/session';
 import { serverApi } from '@/lib/server-api';
 import { Badge, Card, CardHeader, PageHeader, statusTone } from '@church-connect/ui';
 import { AddMemberControl } from '@/components/add-member-control';
+import { EntityActions } from '@/components/entity-actions';
+import { RemoveMemberButton } from '@/components/remove-member-button';
 
 interface EventDetail {
   id: string;
@@ -40,6 +42,16 @@ export default async function EventDetailPage({ params }: { params: Promise<{ id
         description={event.description ?? undefined}
         actions={<AddMemberControl target="event" targetId={event.id} label="Register" />}
       />
+      <div className="mb-6">
+        <EntityActions
+          kind="event"
+          id={event.id}
+          name={event.title}
+          description={event.description}
+          extra={{ location: event.location, status: event.status }}
+          backHref="/admin/events"
+        />
+      </div>
 
       <div className="grid gap-6 lg:grid-cols-3">
         <Card className="p-6">
@@ -78,7 +90,17 @@ export default async function EventDetailPage({ params }: { params: Promise<{ id
                 <a href={`/admin/members/${registration.memberId}`} className="font-medium text-brand hover:underline">
                   {registration.firstName} {registration.lastName}
                 </a>
-                <Badge tone={registration.status === 'registered' ? 'success' : 'neutral'}>{registration.status}</Badge>
+                <div className="flex items-center gap-2">
+                  <Badge tone={registration.status === 'registered' ? 'success' : 'neutral'}>{registration.status}</Badge>
+                  {registration.status === 'registered' ? (
+                    <RemoveMemberButton
+                      target="event"
+                      targetId={event.id}
+                      memberId={registration.memberId}
+                      name={`${registration.firstName} ${registration.lastName}`}
+                    />
+                  ) : null}
+                </div>
               </li>
             ))}
             {event.registrations.length === 0 ? (

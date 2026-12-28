@@ -3,6 +3,8 @@ import { getServerSession } from '@/lib/session';
 import { serverApi } from '@/lib/server-api';
 import { Badge, Card, CardHeader, PageHeader } from '@church-connect/ui';
 import { AddMemberControl } from '@/components/add-member-control';
+import { EntityActions } from '@/components/entity-actions';
+import { RemoveMemberButton } from '@/components/remove-member-button';
 
 interface MinistryDetail {
   id: string;
@@ -34,6 +36,15 @@ export default async function MinistryDetailPage({ params }: { params: Promise<{
         description={ministry.description ?? `Category: ${ministry.category ?? 'general'}`}
         actions={<AddMemberControl target="ministry" targetId={ministry.id} />}
       />
+      <div className="mb-6">
+        <EntityActions
+          kind="ministry"
+          id={ministry.id}
+          name={ministry.name}
+          description={ministry.description}
+          backHref="/admin/ministries"
+        />
+      </div>
       <Card>
         <CardHeader title={`Serving team (${ministry.team.length})`} />
         <ul className="divide-y divide-[var(--cc-border)]">
@@ -45,7 +56,15 @@ export default async function MinistryDetailPage({ params }: { params: Promise<{
                 </a>
                 <p className="text-xs text-[var(--cc-text-muted)]">{person.phone ?? '—'}</p>
               </div>
-              <Badge tone={person.role === 'leader' ? 'brand' : 'neutral'}>{person.role}</Badge>
+              <div className="flex items-center gap-2">
+                <Badge tone={person.role === 'leader' ? 'brand' : 'neutral'}>{person.role}</Badge>
+                <RemoveMemberButton
+                  target="ministry"
+                  targetId={ministry.id}
+                  memberId={person.memberId}
+                  name={`${person.firstName} ${person.lastName}`}
+                />
+              </div>
             </li>
           ))}
           {ministry.team.length === 0 ? (

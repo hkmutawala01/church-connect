@@ -3,6 +3,8 @@ import { getServerSession } from '@/lib/session';
 import { serverApi } from '@/lib/server-api';
 import { Card, CardHeader, PageHeader } from '@church-connect/ui';
 import { AddMemberControl } from '@/components/add-member-control';
+import { EntityActions } from '@/components/entity-actions';
+import { RemoveMemberButton } from '@/components/remove-member-button';
 
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
@@ -37,6 +39,16 @@ export default async function GroupDetailPage({ params }: { params: Promise<{ id
         description={`${group.meetingDay !== null ? `${DAY_NAMES[group.meetingDay]}s` : 'Flexible'}${group.meetingTime ? ` · ${group.meetingTime}` : ''} · ${group.location ?? '—'}`}
         actions={<AddMemberControl target="group" targetId={group.id} />}
       />
+      <div className="mb-6">
+        <EntityActions
+          kind="group"
+          id={group.id}
+          name={group.name}
+          description={group.description}
+          extra={{ location: group.location }}
+          backHref="/admin/groups"
+        />
+      </div>
       <Card>
         <CardHeader title={`Members (${group.members.length})`} description={group.description ?? undefined} />
         <ul className="divide-y divide-[var(--cc-border)]">
@@ -45,9 +57,17 @@ export default async function GroupDetailPage({ params }: { params: Promise<{ id
               <a href={`/admin/members/${person.memberId}`} className="font-medium text-brand hover:underline">
                 {person.firstName} {person.lastName}
               </a>
-              <span className="text-xs text-[var(--cc-text-muted)]">
-                {person.phone ?? '—'} · joined {person.joinedAt ?? '—'}
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-[var(--cc-text-muted)]">
+                  {person.phone ?? '—'} · joined {person.joinedAt ?? '—'}
+                </span>
+                <RemoveMemberButton
+                  target="group"
+                  targetId={group.id}
+                  memberId={person.memberId}
+                  name={`${person.firstName} ${person.lastName}`}
+                />
+              </div>
             </li>
           ))}
           {group.members.length === 0 ? (

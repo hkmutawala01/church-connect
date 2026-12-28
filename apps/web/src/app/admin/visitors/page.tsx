@@ -5,6 +5,7 @@ import { serverApi } from '@/lib/server-api';
 import { Card, CardHeader, DataTable, PageHeader, StatCard } from '@church-connect/ui';
 import { FollowupQueue } from '@/components/followup-queue';
 import { RecordVisitForm } from '@/components/record-visit-form';
+import { ConvertVisitorButton } from '@/components/convert-visitor-button';
 
 export const metadata = { title: 'Visitors' };
 
@@ -77,6 +78,13 @@ export default async function VisitorsPage() {
               { key: 'phone', header: 'Phone', render: (row) => <span className="text-[var(--cc-text-muted)]">{row.phone ?? '—'}</span> },
               { key: 'visits', header: 'Visits', render: (row) => <span className="tabular-nums">{row.visitCount}</span> },
               { key: 'last', header: 'Last visit', render: (row) => <span className="text-[var(--cc-text-muted)]">{row.lastVisit ?? '—'}</span> },
+              {
+                key: 'actions',
+                header: '',
+                render: (row) => (
+                  <ConvertVisitorButton visitorId={row.memberId} name={`${row.firstName} ${row.lastName}`} />
+                ),
+              },
             ]}
           />
         </Card>

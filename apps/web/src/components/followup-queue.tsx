@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { CheckCircle2, Loader2 } from 'lucide-react';
+import { CheckCircle2, Loader2, Trash2 } from 'lucide-react';
 import { Button, Card, CardHeader } from '@church-connect/ui';
 import { browserApi } from '@/lib/api';
 
@@ -25,6 +25,17 @@ export function FollowupQueue({ followups }: { followups: FollowupRow[] }) {
     setBusyId(id);
     try {
       await api.visitors.completeFollowup(id, 'Completed from the visitors board.');
+      router.refresh();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function remove(id: string) {
+    if (!window.confirm('Delete this follow-up task?')) return;
+    setBusyId(id);
+    try {
+      await api.visitors.deleteFollowup(id);
       router.refresh();
     } finally {
       setBusyId(null);
@@ -56,16 +67,21 @@ export function FollowupQueue({ followups }: { followups: FollowupRow[] }) {
                   {followup.visitorPhone ?? 'no phone'} · due {followup.dueAt ?? '—'}
                 </p>
               </div>
-              {followup.status === 'pending' ? (
-                <Button size="sm" variant="outline" disabled={busyId === followup.id} onClick={() => complete(followup.id)}>
-                  {busyId === followup.id ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
-                  Complete
+              <div className="flex items-center gap-1.5">
+                {followup.status === 'pending' ? (
+                  <Button size="sm" variant="outline" disabled={busyId === followup.id} onClick={() => complete(followup.id)}>
+                    {busyId === followup.id ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+                    Complete
+                  </Button>
+                ) : (
+                  <span className="text-xs font-medium text-[var(--cc-success)] mr-1">
+                    {followup.status === 'completed' ? 'Completed' : 'Cancelled'}
+                  </span>
+                )}
+                <Button size="sm" variant="outline" disabled={busyId === followup.id} onClick={() => remove(followup.id)} title="Delete follow-up">
+                  <Trash2 size={13} className="text-[var(--cc-danger)]" />
                 </Button>
-              ) : (
-                <span className="text-xs font-medium text-[var(--cc-success)]">
-                  {followup.status === 'completed' ? 'Completed' : 'Cancelled'}
-                </span>
-              )}
+              </div>
             </li>
           ))}
         </ul>

@@ -3,6 +3,8 @@ import { getServerSession } from '@/lib/session';
 import { serverApi } from '@/lib/server-api';
 import { Badge, Card, CardHeader, PageHeader } from '@church-connect/ui';
 import { AddMemberControl } from '@/components/add-member-control';
+import { EntityActions } from '@/components/entity-actions';
+import { RemoveMemberButton } from '@/components/remove-member-button';
 
 interface FamilyDetail {
   id: string;
@@ -30,8 +32,17 @@ export default async function FamilyDetailPage({ params }: { params: Promise<{ i
       <PageHeader
         title={family.familyName}
         description={family.notes ?? undefined}
-        actions={<AddMemberControl target="group" targetId={family.id} label="Link person" />}
+        actions={<AddMemberControl target="family" targetId={family.id} label="Link person" />}
       />
+      <div className="mb-6">
+        <EntityActions
+          kind="family"
+          id={family.id}
+          name={family.familyName}
+          description={family.notes}
+          backHref="/admin/families"
+        />
+      </div>
       <Card>
         <CardHeader title={`Household (${family.members.length})`} />
         <ul className="divide-y divide-[var(--cc-border)]">
@@ -45,6 +56,12 @@ export default async function FamilyDetailPage({ params }: { params: Promise<{ i
               </div>
               <div className="flex items-center gap-2">
                 <Badge tone={person.isPrimary ? 'brand' : 'neutral'}>{person.relationship}</Badge>
+                <RemoveMemberButton
+                  target="family"
+                  targetId={family.id}
+                  memberId={person.id}
+                  name={`${person.firstName} ${person.lastName}`}
+                />
               </div>
             </li>
           ))}
